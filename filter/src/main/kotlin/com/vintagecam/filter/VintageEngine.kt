@@ -1,55 +1,79 @@
 package com.vintagecam.filter
 
 import java.util.stream.IntStream
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
+import kotlin.math.roundToInt
 
 /**
- * Pure-Kotlin image pipeline working on ARGB_8888 pixels (IntArray), so the exact same
- * code renders the live viewfinder, the saved photo and the desktop unit test.
+ * Pure-Kotlin image pipeline working on ARGB_8888 pixels (IntArray). It renders the saved
+ * photo, the "LCD" viewfinder and the desktop tests. The GPU viewfinder shader mirrors
+ * these steps one for one (see GlViewfinder in the app module):
+ *
+ * 1. optics: sharpen / soften
+ * 2. colour: white balance + exposure → channel mixer → tone curve → saturation → split toning
+ *    (or an imported 3D LUT), blended with the original by `intensity`
+ * 3. glow (bloom) → vignette → grain
  */
 object VintageEngine {
 
-    /** Reference long side of a saved photo; grain is tuned for this size. */
+    /** Reference long side of a 5 MP photo; grain is tuned for this size. */
     const val REFERENCE_SIZE = 2592
 
     private const val INV255 = 1f / 255f
     private const val BLOOM_SMALL_SIDE = 160
 
     /**
-     * Applies [p] to [px] in place.
+     * Applies [look] to [px] in place.
      *
      * @param seed changes the grain pattern (use a frame counter for live preview).
-     * @param parallel split the work over all cores (photos), or run on the caller thread (preview).
+     * @param parallel split the work over all cores.
      */
-    fun process(px: IntArray, w: Int, h: Int, p: Preset, seed: Int, parallel: Boolean) {
-        forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, p) }
-        val glow = if (p.bloom > 0f) Bloom.build(px, w, h, p.bloomThreshold) else null
-        // Grain is per-pixel; scale it so it looks the same in a small preview and a 5 MP photo.
-        val grainScale = sqrt(max(w, h).toFloat() / REFERENCE_SIZE).coerceIn(0.35f, 1.6f)
-        forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, p, glow, seed, grainScale) }
+    fun process(px: IntArray, w: Int, h: Int, look: Look, seed: Int, parallel: Boolean) {
+        val longSide = max(w, h)
+        val k = look.softK
+        if (abs(k) > 0.02f) {
+            val radius = max(1, look.softRadius(longSide).roundToInt())
+            Softness.apply(px, w, h, k, radius, parallel)
+        }
+        forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, look) }
+        val glowAmount = look.glowAmount()
+        val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold) else null
+        val fin = Finish(
+            vignette = look.vignetteAmount(),
+            bloom = glowAmount,
+            grain = look.grainAmount(longSide),
+            chroma = look.chromaAmount(longSide),
+        )
+        forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, fin, glow, seed) }
     }
 
-    private inline fun forRows(h: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
-        if (!parallel) {
-            block(0, h)
+    private class Finish(val vignette: Float, val bloom: Float, val grain: Float, val chroma: Float)
+
+    internal inline fun forRows(n: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
+        if (!parallel || n < 64) {
+            block(0, n)
             return
         }
-        val chunks = min(h, Runtime.getRuntime().availableProcessors() * 4)
+        val chunks = min(n, Runtime.getRuntime().availableProcessors() * 4)
         IntStream.range(0, chunks).parallel().forEach { c ->
-            block(h * c / chunks, h * (c + 1) / chunks)
+            block(n * c / chunks, n * (c + 1) / chunks)
         }
     }
 
-    private fun colorPass(px: IntArray, w: Int, y0: Int, y1: Int, p: Preset) {
+    private fun colorPass(px: IntArray, w: Int, y0: Int, y1: Int, look: Look) {
+        val p = look.preset
+        val t = look.intensity
+        val lut = p.lut
+        val tmp = FloatArray(3)
         val curve = p.curve
         val cMax = Preset.CURVE_SIZE - 1
         val m = p.mixer
         val ex = p.exposure
-        val wr = p.wb[0] * ex * INV255
-        val wg = p.wb[1] * ex * INV255
-        val wb = p.wb[2] * ex * INV255
+        val wr = p.wb[0] * ex
+        val wg = p.wb[1] * ex
+        val wb = p.wb[2] * ex
         val sat = p.saturation
         val st = p.shadowTint
         val ht = p.highlightTint
@@ -57,51 +81,66 @@ object VintageEngine {
 
         for (i in y0 * w until y1 * w) {
             val c = px[i]
-            val r0 = ((c shr 16) and 0xff) * wr
-            val g0 = ((c shr 8) and 0xff) * wg
-            val b0 = (c and 0xff) * wb
+            val ri = ((c shr 16) and 0xff) * INV255
+            val gi = ((c shr 8) and 0xff) * INV255
+            val bi = (c and 0xff) * INV255
 
-            var r = m[0] * r0 + m[1] * g0 + m[2] * b0
-            var g = m[3] * r0 + m[4] * g0 + m[5] * b0
-            var b = m[6] * r0 + m[7] * g0 + m[8] * b0
-            if (mono) {
-                val l = 0.30f * r + 0.59f * g + 0.11f * b
-                r = l; g = l; b = l
+            var r: Float
+            var g: Float
+            var b: Float
+            if (lut != null) {
+                lut.sample(ri, gi, bi, tmp)
+                r = tmp[0]; g = tmp[1]; b = tmp[2]
+            } else {
+                val r0 = ri * wr
+                val g0 = gi * wg
+                val b0 = bi * wb
+                r = m[0] * r0 + m[1] * g0 + m[2] * b0
+                g = m[3] * r0 + m[4] * g0 + m[5] * b0
+                b = m[6] * r0 + m[7] * g0 + m[8] * b0
+                if (mono) {
+                    val l = 0.30f * r + 0.59f * g + 0.11f * b
+                    r = l; g = l; b = l
+                }
+
+                r = curve[idx(r, cMax)]
+                g = curve[idx(g, cMax)]
+                b = curve[idx(b, cMax)]
+
+                val l = 0.299f * r + 0.587f * g + 0.114f * b
+                if (!mono) {
+                    r = l + (r - l) * sat
+                    g = l + (g - l) * sat
+                    b = l + (b - l) * sat
+                }
+                val inv = 1f - l
+                val sh = inv * inv
+                val hi = l * l
+                r += st[0] * sh + ht[0] * hi
+                g += st[1] * sh + ht[1] * hi
+                b += st[2] * sh + ht[2] * hi
             }
-
-            r = curve[idx(r, cMax)]
-            g = curve[idx(g, cMax)]
-            b = curve[idx(b, cMax)]
-
-            val l = 0.299f * r + 0.587f * g + 0.114f * b
-            if (!mono) {
-                r = l + (r - l) * sat
-                g = l + (g - l) * sat
-                b = l + (b - l) * sat
+            if (t < 1f) {
+                r = ri + (r - ri) * t
+                g = gi + (g - gi) * t
+                b = bi + (b - bi) * t
             }
-            val inv = 1f - l
-            val sh = inv * inv
-            val hi = l * l
-            r += st[0] * sh + ht[0] * hi
-            g += st[1] * sh + ht[1] * hi
-            b += st[2] * sh + ht[2] * hi
-
             px[i] = pack(r, g, b)
         }
     }
 
     private fun finishPass(
         px: IntArray, w: Int, h: Int, y0: Int, y1: Int,
-        p: Preset, glow: Bloom.Map?, seed: Int, grainScale: Float,
+        f: Finish, glow: Bloom.Map?, seed: Int,
     ) {
         val cx = (w - 1) * 0.5f
         val cy = (h - 1) * 0.5f
         val invCx = 1f / max(cx, 1f)
         val invCy = 1f / max(cy, 1f)
-        val vig = p.vignette
-        val bloom = p.bloom
-        val grain = p.grain * grainScale
-        val chroma = p.chromaNoise * grainScale
+        val vig = f.vignette
+        val bloom = f.bloom
+        val grain = f.grain
+        val chroma = f.chroma
         val gs = FloatArray(3)
 
         for (y in y0 until y1) {
@@ -126,8 +165,8 @@ object VintageEngine {
                 if (vig > 0f) {
                     val nx = (x - cx) * invCx
                     val d2 = (nx * nx + ny2) * 0.5f
-                    val f = 1f - vig * d2 * (0.4f + 0.6f * d2)
-                    r *= f; g *= f; b *= f
+                    val fv = 1f - vig * d2 * (0.4f + 0.6f * d2)
+                    r *= fv; g *= fv; b *= fv
                 }
 
                 if (grain > 0f) {
@@ -177,7 +216,7 @@ object VintageEngine {
     }
 
     @Suppress("NOTHING_TO_INLINE")
-    private inline fun clamp255(v: Float): Int {
+    internal inline fun clamp255(v: Float): Int {
         val i = (v * 255f + 0.5f).toInt()
         return if (i < 0) 0 else if (i > 255) 255 else i
     }
@@ -189,7 +228,6 @@ object VintageEngine {
     fun rotate(src: IntArray, w: Int, h: Int, degrees: Int, mirror: Boolean, dst: IntArray): Int {
         val deg = ((degrees % 360) + 360) % 360
         val dw = if (deg == 90 || deg == 270) h else w
-        val dh = if (deg == 90 || deg == 270) w else h
         for (y in 0 until h) {
             val row = y * w
             for (x in 0 until w) {
@@ -206,6 +244,78 @@ object VintageEngine {
             }
         }
         return dw
+    }
+
+    /** Unsharp mask (k > 0) or soft-focus blend (k < 0) using a separable box blur. */
+    internal object Softness {
+        /** Reused per thread for preview-sized frames, so the live viewfinder doesn't churn the GC. */
+        private val scratch = ThreadLocal<IntArray>()
+        private const val SCRATCH_MAX = 1_000_000
+
+        fun apply(px: IntArray, w: Int, h: Int, k: Float, radius: Int, parallel: Boolean) {
+            val n = w * h
+            val tmp = if (n <= SCRATCH_MAX) {
+                scratch.get()?.takeIf { it.size >= n } ?: IntArray(n).also { scratch.set(it) }
+            } else {
+                IntArray(n)
+            }
+            forRows(h, parallel) { y0, y1 -> blurRows(px, tmp, w, radius, y0, y1) }
+            forRows(w, parallel) { x0, x1 -> blurColsAndMix(tmp, px, w, h, radius, k, x0, x1) }
+        }
+
+        private fun blurRows(src: IntArray, dst: IntArray, w: Int, r: Int, y0: Int, y1: Int) {
+            val div = 2 * r + 1
+            for (y in y0 until y1) {
+                val row = y * w
+                var sr = 0; var sg = 0; var sb = 0
+                for (k in -r..r) {
+                    val c = src[row + k.coerceIn(0, w - 1)]
+                    sr += (c shr 16) and 0xff; sg += (c shr 8) and 0xff; sb += c and 0xff
+                }
+                for (x in 0 until w) {
+                    dst[row + x] = (0xff shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+                    val cin = src[row + min(x + r + 1, w - 1)]
+                    val cout = src[row + max(x - r, 0)]
+                    sr += ((cin shr 16) and 0xff) - ((cout shr 16) and 0xff)
+                    sg += ((cin shr 8) and 0xff) - ((cout shr 8) and 0xff)
+                    sb += (cin and 0xff) - (cout and 0xff)
+                }
+            }
+        }
+
+        /** Vertical blur of [blur] fused with the final mix into [px] (no extra buffer). */
+        private fun blurColsAndMix(blur: IntArray, px: IntArray, w: Int, h: Int, r: Int, k: Float, x0: Int, x1: Int) {
+            val inv = 1f / (2 * r + 1)
+            for (x in x0 until x1) {
+                var sr = 0; var sg = 0; var sb = 0
+                for (kk in -r..r) {
+                    val c = blur[kk.coerceIn(0, h - 1) * w + x]
+                    sr += (c shr 16) and 0xff; sg += (c shr 8) and 0xff; sb += c and 0xff
+                }
+                for (y in 0 until h) {
+                    val i = y * w + x
+                    val o = px[i]
+                    val oRed = (o shr 16) and 0xff
+                    val oGreen = (o shr 8) and 0xff
+                    val oBlue = o and 0xff
+                    val nr = oRed + k * (oRed - sr * inv)
+                    val ng = oGreen + k * (oGreen - sg * inv)
+                    val nb = oBlue + k * (oBlue - sb * inv)
+                    px[i] = (0xff shl 24) or (clampByte(nr) shl 16) or (clampByte(ng) shl 8) or clampByte(nb)
+                    val cin = blur[min(y + r + 1, h - 1) * w + x]
+                    val cout = blur[max(y - r, 0) * w + x]
+                    sr += ((cin shr 16) and 0xff) - ((cout shr 16) and 0xff)
+                    sg += ((cin shr 8) and 0xff) - ((cout shr 8) and 0xff)
+                    sb += (cin and 0xff) - (cout and 0xff)
+                }
+            }
+        }
+
+        @Suppress("NOTHING_TO_INLINE")
+        private inline fun clampByte(v: Float): Int {
+            val i = (v + 0.5f).toInt()
+            return if (i < 0) 0 else if (i > 255) 255 else i
+        }
     }
 
     /** Glow map: thresholded highlights, downscaled and blurred, sampled back with bilinear filtering. */
@@ -260,7 +370,6 @@ object VintageEngine {
         private fun boxBlur(d: FloatArray, w: Int, h: Int, r: Int) {
             val tmp = FloatArray(max(w, h) * 3)
             val div = 1f / (2 * r + 1)
-            // horizontal
             for (y in 0 until h) {
                 for (c in 0 until 3) {
                     var acc = 0f
@@ -273,7 +382,6 @@ object VintageEngine {
                 }
                 System.arraycopy(tmp, 0, d, y * w * 3, w * 3)
             }
-            // vertical
             for (x in 0 until w) {
                 for (c in 0 until 3) {
                     var acc = 0f

@@ -1,19 +1,47 @@
 package com.vintagecam.filter
 
 import java.time.LocalDate
+import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+enum class StampFormat {
+    /** `'26 12 02` — classic compact-camera imprint. */
+    SHORT,
+    /** `2026/12/02` */
+    ISO,
+    /** `02.12.2026` */
+    DOTS,
+    /** `12 02 '26` — American order. */
+    US;
+
+    fun format(d: LocalDate): String = when (this) {
+        SHORT -> String.format(Locale.US, "'%02d %02d %02d", d.year % 100, d.monthValue, d.dayOfMonth)
+        ISO -> String.format(Locale.US, "%04d/%02d/%02d", d.year, d.monthValue, d.dayOfMonth)
+        DOTS -> String.format(Locale.US, "%02d.%02d.%04d", d.dayOfMonth, d.monthValue, d.year)
+        US -> String.format(Locale.US, "%02d %02d '%02d", d.monthValue, d.dayOfMonth, d.year % 100)
+    }
+}
+
+enum class StampColor(
+    val coreR: Float, val coreG: Float, val coreB: Float,
+    val glowR: Float, val glowG: Float, val glowB: Float,
+) {
+    ORANGE(1.0f, 0.60f, 0.20f, 1.0f, 0.42f, 0.08f),
+    YELLOW(1.0f, 0.86f, 0.32f, 1.0f, 0.70f, 0.10f),
+    RED(1.0f, 0.30f, 0.18f, 1.0f, 0.12f, 0.06f);
+
+    /** sRGB colour of the digits as 0xRRGGBB, for UI swatches. */
+    val rgb: Int get() = (VintageEngine.clamp255(coreR) shl 16) or (VintageEngine.clamp255(coreG) shl 8) or VintageEngine.clamp255(coreB)
+}
 
 /**
- * Orange seven-segment date imprint, like the ones burnt into the corner of old
- * compact-camera photos. Drawn straight into ARGB pixels with a soft glow.
+ * Seven-segment date imprint, like the ones burnt into the corner of old compact-camera
+ * photos. Drawn straight into ARGB pixels with a soft glow.
  */
 object DateStamp {
-
-    /** Format used on the photo, e.g. `'26 12 02`. */
-    fun text(date: LocalDate = LocalDate.now()): String =
-        "'%02d %02d %02d".format(date.year % 100, date.monthValue, date.dayOfMonth)
 
     // Segment bits: a=1 b=2 c=4 d=8 e=16 f=32 g=64
     private val DIGITS = intArrayOf(
@@ -22,20 +50,53 @@ object DateStamp {
     )
 
     private const val SHEAR = 0.16f
-    private const val CORE_R = 1.0f
-    private const val CORE_G = 0.60f
-    private const val CORE_B = 0.20f
-    private const val GLOW_R = 1.0f
-    private const val GLOW_G = 0.42f
-    private const val GLOW_B = 0.08f
 
-    fun draw(px: IntArray, w: Int, h: Int, text: String = text()) {
+    /** Rasterised glyph coverage + glow for one (size, text); independent of colour and image. */
+    private class Layer(
+        val w: Int, val h: Int, val text: String,
+        val x0: Int, val y0: Int, val bw: Int, val bh: Int,
+        val mask: FloatArray, val glow: FloatArray,
+    )
+
+    /** Single-entry cache: the live viewfinder redraws the same stamp every frame. */
+    @Volatile private var cached: Layer? = null
+
+    fun draw(px: IntArray, w: Int, h: Int, text: String, color: StampColor = StampColor.ORANGE) {
+        val c = cached
+        val layer = if (c != null && c.w == w && c.h == h && c.text == text) c
+        else (buildLayer(w, h, text) ?: return).also { cached = it }
+        composite(px, w, layer, color)
+    }
+
+    private fun composite(px: IntArray, w: Int, l: Layer, color: StampColor) {
+        for (y in 0 until l.bh) {
+            for (x in 0 until l.bw) {
+                val m = l.mask[y * l.bw + x]
+                val gl = min(1f, l.glow[y * l.bw + x] * 1.6f) * 0.75f
+                if (m <= 0f && gl <= 0.002f) continue
+                val i = (l.y0 + y) * w + (l.x0 + x)
+                val c = px[i]
+                var cr = ((c shr 16) and 0xff) / 255f
+                var cg = ((c shr 8) and 0xff) / 255f
+                var cb = (c and 0xff) / 255f
+                cr = 1f - (1f - cr) * (1f - color.glowR * gl)
+                cg = 1f - (1f - cg) * (1f - color.glowG * gl)
+                cb = 1f - (1f - cb) * (1f - color.glowB * gl)
+                val a = m * 0.95f
+                cr += (color.coreR - cr) * a
+                cg += (color.coreG - cg) * a
+                cb += (color.coreB - cb) * a
+                px[i] = VintageEngine.pack(cr, cg, cb)
+            }
+        }
+    }
+
+    private fun buildLayer(w: Int, h: Int, text: String): Layer? {
         val digitH = max(10f, min(w, h) * 0.048f)
         val digitW = digitH * 0.54f
         val gap = digitH * 0.20f
         val thick = digitH * 0.13f
 
-        // Layout: x offset of every glyph.
         val glyphX = FloatArray(text.length)
         var total = 0f
         text.forEachIndexed { i, ch ->
@@ -43,6 +104,8 @@ object DateStamp {
             total += when (ch) {
                 ' ' -> digitH * 0.42f
                 '\'' -> thick + gap
+                '.' -> thick * 1.2f + gap
+                '/' -> digitW * 0.75f + gap
                 else -> digitW + gap
             }
         }
@@ -59,7 +122,7 @@ object DateStamp {
         val by1 = min(h, (oy + digitH).toInt() + pad + 1)
         val bw = bx1 - bx0
         val bh = by1 - by0
-        if (bw <= 0 || bh <= 0) return
+        if (bw <= 0 || bh <= 0) return null
 
         // 1. Rasterise the glyphs into a coverage mask with 3x3 supersampling.
         val mask = FloatArray(bw * bh)
@@ -83,56 +146,45 @@ object DateStamp {
         val r = max(1, (digitH * 0.12f).roundToInt())
         repeat(3) { blur(glow, bw, bh, r) }
 
-        // 3. Composite: screen the glow, then paint the core.
-        for (y in 0 until bh) {
-            for (x in 0 until bw) {
-                val m = mask[y * bw + x]
-                val gl = min(1f, glow[y * bw + x] * 1.6f) * 0.75f
-                if (m <= 0f && gl <= 0.002f) continue
-                val i = (by0 + y) * w + (bx0 + x)
-                val c = px[i]
-                var cr = ((c shr 16) and 0xff) / 255f
-                var cg = ((c shr 8) and 0xff) / 255f
-                var cb = (c and 0xff) / 255f
-                cr = 1f - (1f - cr) * (1f - GLOW_R * gl)
-                cg = 1f - (1f - cg) * (1f - GLOW_G * gl)
-                cb = 1f - (1f - cb) * (1f - GLOW_B * gl)
-                val a = m * 0.95f
-                cr += (CORE_R - cr) * a
-                cg += (CORE_G - cg) * a
-                cb += (CORE_B - cb) * a
-                px[i] = VintageEngine.pack(cr, cg, cb)
-            }
-        }
+        return Layer(w, h, text, bx0, by0, bw, bh, mask, glow)
     }
 
     private fun covered(text: String, glyphX: FloatArray, lx: Float, ly: Float, dw: Float, dh: Float, t: Float): Boolean {
         for (i in text.indices) {
             val gx = lx - glyphX[i]
-            val ch = text[i]
-            if (ch == '\'') {
-                if (gx in 0f..t && ly <= dh * 0.32f) return true
-                continue
+            when (val ch = text[i]) {
+                '\'' -> if (gx in 0f..t && ly <= dh * 0.32f) return true
+                '.' -> if (gx in 0f..t * 1.2f && ly >= dh - t * 1.2f) return true
+                '/' -> {
+                    val sw = dw * 0.75f
+                    if (gx < -t || gx > sw + t) continue
+                    // distance to the segment from (0, dh) to (sw, 0)
+                    val ax = 0f; val ay = dh; val vx = sw; val vy = -dh
+                    val len2 = vx * vx + vy * vy
+                    val tt = (((gx - ax) * vx + (ly - ay) * vy) / len2).coerceIn(0f, 1f)
+                    val dx = gx - (ax + vx * tt); val dy = ly - (ay + vy * tt)
+                    if (sqrt(dx * dx + dy * dy) <= t * 0.55f) return true
+                }
+                in '0'..'9' -> {
+                    if (gx < 0f || gx > dw) continue
+                    val bits = DIGITS[ch - '0']
+                    val g = t * 0.18f
+                    val mid = dh * 0.5f
+                    val inH = gx >= t * 0.5f + g && gx <= dw - t * 0.5f - g
+                    if (bits and 1 != 0 && inH && ly <= t) return true
+                    if (bits and 64 != 0 && inH && ly >= mid - t * 0.5f && ly <= mid + t * 0.5f) return true
+                    if (bits and 8 != 0 && inH && ly >= dh - t) return true
+                    val left = gx <= t
+                    val right = gx >= dw - t
+                    val upper = ly >= g && ly <= mid - g
+                    val lower = ly >= mid + g && ly <= dh - g
+                    if (bits and 32 != 0 && left && upper) return true
+                    if (bits and 2 != 0 && right && upper) return true
+                    if (bits and 16 != 0 && left && lower) return true
+                    if (bits and 4 != 0 && right && lower) return true
+                }
+                else -> Unit
             }
-            if (ch !in '0'..'9') continue
-            if (gx < 0f || gx > dw) continue
-            val bits = DIGITS[ch - '0']
-            val g = t * 0.18f
-            val mid = dh * 0.5f
-            val inH = gx >= t * 0.5f + g && gx <= dw - t * 0.5f - g
-            // horizontals
-            if (bits and 1 != 0 && inH && ly <= t) return true
-            if (bits and 64 != 0 && inH && ly >= mid - t * 0.5f && ly <= mid + t * 0.5f) return true
-            if (bits and 8 != 0 && inH && ly >= dh - t) return true
-            // verticals
-            val left = gx <= t
-            val right = gx >= dw - t
-            val upper = ly >= g && ly <= mid - g
-            val lower = ly >= mid + g && ly <= dh - g
-            if (bits and 32 != 0 && left && upper) return true
-            if (bits and 2 != 0 && right && upper) return true
-            if (bits and 16 != 0 && left && lower) return true
-            if (bits and 4 != 0 && right && lower) return true
         }
         return false
     }

@@ -8,13 +8,15 @@ import java.awt.Font
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
 import java.io.File
+import java.time.LocalDate
 import javax.imageio.ImageIO
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * Renders every preset over the photos in `samples/` and writes a contact sheet to
- * `samples/out/`, so the look can be judged on the desktop before building the APK.
+ * Unit checks for the engine, plus a contact sheet: every preset rendered over the photos
+ * in `samples/` (not committed), written to `samples/out/`, to judge the look on a desktop.
  */
 class FilterPreviewTest {
 
@@ -33,13 +35,74 @@ class FilterPreviewTest {
     }
 
     @Test
+    fun zeroIntensityWithNeutralOpticsKeepsPixels() {
+        val px = gradient(64, 48)
+        val out = px.copyOf()
+        val look = Look(Presets.FLASH, intensity = 0f, softness = 0.8f / 1.8f)
+        VintageEngine.process(out, 64, 48, look, seed = 1, parallel = false)
+        assertMaxDiff(px, out, 1)
+    }
+
+    @Test
+    fun identityLutKeepsPixels() {
+        val px = gradient(64, 48)
+        val out = px.copyOf()
+        val preset = Preset(id = "id", name = "ID", lut = Lut3D.identity(17))
+        val look = Look(preset, grain = false, vignette = false, glow = false, softness = 0.8f / 1.8f)
+        VintageEngine.process(out, 64, 48, look, seed = 1, parallel = false)
+        assertMaxDiff(px, out, 1)
+    }
+
+    @Test
+    fun parseCubeFile() {
+        val text = buildString {
+            appendLine("# test")
+            appendLine("TITLE \"Swap\"")
+            appendLine("LUT_3D_SIZE 2")
+            appendLine("DOMAIN_MIN 0 0 0")
+            appendLine("DOMAIN_MAX 1 1 1")
+            // red/blue swap: output = (b, g, r)
+            for (b in 0..1) for (g in 0..1) for (r in 0..1) appendLine("$b $g $r")
+        }
+        val lut = Lut3D.parseCube(text)
+        val out = FloatArray(3)
+        lut.sample(0.8f, 0.3f, 0.1f, out)
+        assertEquals(0.1f, out[0], 1e-4f)
+        assertEquals(0.3f, out[1], 1e-4f)
+        assertEquals(0.8f, out[2], 1e-4f)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsTruncatedCube() {
+        Lut3D.parseCube("LUT_3D_SIZE 2\n0 0 0\n1 1 1\n")
+    }
+
+    @Test
+    fun softnessExtremesStayInRange() {
+        for (s in floatArrayOf(0f, 1f)) {
+            val px = gradient(300, 200)
+            VintageEngine.process(px, 300, 200, Look(Presets.IXUS, softness = s), seed = 3, parallel = true)
+            assertTrue(px.all { (it ushr 24) == 0xff })
+        }
+    }
+
+    @Test
+    fun stampFormats() {
+        val d = LocalDate.of(2004, 8, 5)
+        assertEquals("'04 08 05", StampFormat.SHORT.format(d))
+        assertEquals("2004/08/05", StampFormat.ISO.format(d))
+        assertEquals("05.08.2004", StampFormat.DOTS.format(d))
+        assertEquals("08 05 '04", StampFormat.US.format(d))
+    }
+
+    @Test
     fun renderContactSheet() {
         val photos = samplesDir.listFiles { f -> f.extension.lowercase() in setOf("jpg", "jpeg", "png") }
             ?.sortedBy { it.name }.orEmpty()
         if (photos.isEmpty()) return
         val outDir = File(samplesDir, "out").apply { mkdirs() }
 
-        val cell = 420
+        val cell = 320
         val presets = Presets.ALL
         val cols = presets.size + 1
         val sheet = BufferedImage(cols * cell, photos.size * cell + 30, BufferedImage.TYPE_INT_RGB)
@@ -47,10 +110,11 @@ class FilterPreviewTest {
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
         g.color = Color(20, 20, 20); g.fillRect(0, 0, sheet.width, sheet.height)
-        g.color = Color.WHITE; g.font = Font(Font.MONOSPACED, Font.BOLD, 18)
-        g.drawString("ORIGINAL", 10, 21)
-        presets.forEachIndexed { i, p -> g.drawString(p.name, (i + 1) * cell + 10, 21) }
+        g.color = Color.WHITE; g.font = Font(Font.MONOSPACED, Font.BOLD, 16)
+        g.drawString("ORIGINAL", 8, 21)
+        presets.forEachIndexed { i, p -> g.drawString(p.name, (i + 1) * cell + 8, 21) }
 
+        val stamps = StampFormat.entries.zip(StampColor.entries + StampColor.ORANGE)
         photos.forEachIndexed { row, file ->
             val src = scaleToLongSide(ImageIO.read(file), VintageEngine.REFERENCE_SIZE)
             val w = src.width; val h = src.height
@@ -59,13 +123,14 @@ class FilterPreviewTest {
             presets.forEachIndexed { col, p ->
                 val px = base.copyOf()
                 val t0 = System.nanoTime()
-                VintageEngine.process(px, w, h, p, seed = 7, parallel = true)
-                DateStamp.draw(px, w, h, "'26 12 02")
+                VintageEngine.process(px, w, h, Look(p), seed = 7, parallel = true)
+                val (fmt, color) = stamps[(row + col) % stamps.size]
+                DateStamp.draw(px, w, h, fmt.format(LocalDate.of(2026, 12, 2)), color)
                 val ms = (System.nanoTime() - t0) / 1_000_000
                 println("${file.name} ${w}x$h ${p.name}: $ms ms")
                 val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
                 img.setRGB(0, 0, w, h, px, 0, w)
-                if (row == 0 || file.name.startsWith("street")) {
+                if (file.name.startsWith("street")) {
                     ImageIO.write(img, "jpg", File(outDir, "${file.nameWithoutExtension}_${p.id}.jpg"))
                 }
                 drawCell(g, img, col + 1, row, cell)
@@ -73,6 +138,19 @@ class FilterPreviewTest {
         }
         g.dispose()
         ImageIO.write(sheet, "jpg", File(outDir, "contact_sheet.jpg"))
+    }
+
+    private fun gradient(w: Int, h: Int) = IntArray(w * h) { i ->
+        val x = i % w; val y = i / w
+        (0xff shl 24) or ((x * 255 / (w - 1)) shl 16) or ((y * 255 / (h - 1)) shl 8) or ((x + y) % 256)
+    }
+
+    private fun assertMaxDiff(a: IntArray, b: IntArray, tol: Int) {
+        var worst = 0
+        for (i in a.indices) for (s in intArrayOf(16, 8, 0)) {
+            worst = max(worst, abs(((a[i] shr s) and 0xff) - ((b[i] shr s) and 0xff)))
+        }
+        assertTrue("max channel diff $worst > $tol", worst <= tol)
     }
 
     private fun drawCell(g: java.awt.Graphics2D, img: BufferedImage, col: Int, row: Int, cell: Int) {

@@ -4,17 +4,49 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 
 ## Tính năng
 
-- Khung ngắm hiển thị màu vintage realtime. Khung ngắm và ảnh lưu dùng chung một bộ xử lý màu, nên ảnh ra đúng như ảnh thấy.
-- 5 tông màu:
+**Màu**
+- 8 tông màu:
   - **IXUS**: vàng ấm ban ngày
   - **FLASH**: flash đêm, tương phản mạnh, góc tối
   - **MEMORY**: hổ phách, phai màu
   - **CYBER**: lạnh, ngả xanh
+  - **FINEPIX**: xanh lá đặc trưng của Fuji
+  - **COOLPIX**: trung tính, nét
+  - **EASYSHARE**: ấm, rực rỡ
   - **B&W**: đen trắng
-- Ảnh lưu ở 5 MP (2592 px), có hạt noise CCD, highlight hơi "nở" và vignette.
-- Date stamp 7 đoạn màu cam ở góc ảnh (bật/tắt bằng nút DATE).
-- Flash OFF/AUTO/ON, đổi camera trước/sau, chạm để lấy nét, bấm nút âm lượng để chụp.
-- Ảnh được lưu vào `DCIM/VintageCam`.
+- Thanh cường độ riêng cho từng tông. Bật/tắt riêng hạt noise, vignette và glow.
+- Nhập LUT 3D `.cube` (từ Lightroom, Photoshop, Resolve…) làm tông màu riêng.
+
+**Khung ngắm**
+- **Mượt (GPU)**: shader OpenGL ES 3, độ phân giải cao, 30–60 fps.
+- **LCD cổ**: 640×480, thô và hơi giật như màn hình máy ảnh cũ.
+- Cả hai chế độ dùng chung công thức màu với ảnh lưu.
+
+**Chụp ảnh**
+- Độ phân giải 2 / 5 / 8 / 12 MP.
+- Độ nét từ "nét căng" đến "mềm CCD".
+- Chất lượng JPEG Cao / Thường / Đời cũ.
+- Tỉ lệ 4:3, 3:2, 1:1, 16:9.
+- Bù sáng EV ±2.
+- Cân bằng trắng: Auto, Nắng, Mây, Đèn vàng, Huỳnh quang. Mẹo: chọn **Nắng** khi chụp trong nhà dưới đèn vàng để có màu hổ phách kiểu máy cũ.
+- Zoom 1× / 2× / 4× hoặc chụm hai ngón; chạm để lấy nét.
+- Hẹn giờ 3 s / 10 s, chụp liên tiếp ×3 / ×5, lưới bố cục.
+- Flash thật cho camera sau. Camera trước dùng flash màn hình (màn hình chớp trắng, độ sáng tối đa).
+- Bấm nút âm lượng để chụp.
+
+**Date stamp**
+- 4 định dạng: `'26 12 02`, `2026/12/02`, `02.12.2026`, `12 02 '26`.
+- 3 màu: cam, vàng, đỏ.
+- Chọn ngày hôm nay hoặc tự chọn ngày (ví dụ giả năm 2004).
+
+**Áp màu cho ảnh có sẵn**
+- Chọn tối đa 20 ảnh từ Thư viện.
+- Ảnh được xử lý với tông màu hiện tại. Date stamp lấy ngày chụp gốc trong EXIF.
+
+**Giao diện**
+- Phong cách liquid glass: các nút kính trong suốt nổi trên khung ngắm bo góc.
+
+Ảnh được lưu vào `DCIM/VintageCam`.
 
 ## Tải APK
 

@@ -38,8 +38,13 @@ class Preset(
     val bloom: Float = 0f,
     val bloomThreshold: Float = 0.75f,
     val monochrome: Boolean = false,
+    /** When set, colour comes from this imported 3D LUT instead of the parameters above. */
+    val lut: Lut3D? = null,
 ) {
-    internal val curve: FloatArray = buildCurve()
+    /** Tone curve sampled at [CURVE_SIZE] points over 0..1 (also uploaded to the GPU). */
+    val curve: FloatArray = buildCurve()
+
+    val isUserLut: Boolean get() = lut != null
 
     private fun buildCurve(): FloatArray {
         val out = FloatArray(CURVE_SIZE)
@@ -175,7 +180,90 @@ object Presets {
         monochrome = true,
     )
 
-    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, MONO)
+    /** Fujifilm FinePix: the famous Fuji greens and teals, cool-neutral, punchy sky. */
+    val FINEPIX = Preset(
+        id = "finepix", name = "FINEPIX",
+        exposure = 1.03f,
+        wb = floatArrayOf(0.98f, 1.0f, 1.03f),
+        mixer = floatArrayOf(
+            1.08f, -0.06f, -0.02f,
+            -0.05f, 1.12f, -0.07f,
+            -0.03f, 0.06f, 0.97f,
+        ),
+        contrast = 0.40f,
+        gamma = 1.0f,
+        whitePoint = 0.94f,
+        blackLift = 0.02f,
+        saturation = 1.16f,
+        shadowTint = floatArrayOf(-0.012f, 0.018f, 0.020f),
+        highlightTint = floatArrayOf(0.012f, 0.004f, 0.006f),
+        vignette = 0.20f,
+        grain = 0.040f,
+        chromaNoise = 0.030f,
+        bloom = 0.22f,
+        bloomThreshold = 0.72f,
+    )
+
+    /** Nikon Coolpix: neutral-to-cool, crisp contrast, restrained colour. */
+    val COOLPIX = Preset(
+        id = "coolpix", name = "COOLPIX",
+        exposure = 1.02f,
+        wb = floatArrayOf(0.99f, 1.0f, 1.03f),
+        mixer = floatArrayOf(
+            1.05f, -0.03f, -0.02f,
+            -0.01f, 1.02f, -0.01f,
+            -0.01f, 0.02f, 0.99f,
+        ),
+        contrast = 0.46f,
+        gamma = 1.04f,
+        whitePoint = 0.92f,
+        blackLift = 0.015f,
+        saturation = 0.98f,
+        shadowTint = floatArrayOf(0.0f, 0.006f, 0.022f),
+        highlightTint = floatArrayOf(0.006f, 0.006f, 0.0f),
+        vignette = 0.20f,
+        grain = 0.045f,
+        chromaNoise = 0.030f,
+        bloom = 0.20f,
+        bloomThreshold = 0.75f,
+    )
+
+    /** Kodak EasyShare: warm, vivid reds and yellows, friendly bright mid-tones. */
+    val EASYSHARE = Preset(
+        id = "easyshare", name = "EASYSHARE",
+        exposure = 1.05f,
+        wb = floatArrayOf(1.08f, 1.01f, 0.88f),
+        mixer = floatArrayOf(
+            1.16f, -0.11f, -0.05f,
+            0.02f, 1.02f, -0.04f,
+            -0.04f, 0.02f, 1.02f,
+        ),
+        contrast = 0.34f,
+        gamma = 0.96f,
+        whitePoint = 0.95f,
+        blackLift = 0.03f,
+        saturation = 1.24f,
+        shadowTint = floatArrayOf(0.010f, 0.0f, 0.016f),
+        highlightTint = floatArrayOf(0.028f, 0.018f, -0.018f),
+        vignette = 0.24f,
+        grain = 0.045f,
+        chromaNoise = 0.035f,
+        bloom = 0.25f,
+        bloomThreshold = 0.72f,
+    )
+
+    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, MONO)
 
     fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
+
+    /** Wraps an imported .cube LUT as a selectable look with mild digicam texture. */
+    fun fromLut(id: String, name: String, lut: Lut3D) = Preset(
+        id = id, name = name,
+        vignette = 0.20f,
+        grain = 0.040f,
+        chromaNoise = 0.030f,
+        bloom = 0.20f,
+        bloomThreshold = 0.74f,
+        lut = lut,
+    )
 }

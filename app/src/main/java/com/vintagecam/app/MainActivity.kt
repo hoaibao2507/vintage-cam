@@ -14,22 +14,33 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
+import com.vintagecam.app.camera.LutStore
 import com.vintagecam.app.camera.VintageCamera
+import com.vintagecam.app.settings.SettingsStore
+import com.vintagecam.app.ui.Body
 import com.vintagecam.app.ui.CameraScreen
+import com.vintagecam.app.ui.Orange
 import com.vintagecam.app.ui.PermissionScreen
+import com.vintagecam.app.ui.Silver
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class MainActivity : ComponentActivity() {
 
     private val camera by lazy { VintageCamera(applicationContext) }
+    private val settings by lazy { SettingsStore(applicationContext) }
+    private val luts by lazy { LutStore(applicationContext) }
 
-    /** Volume keys act as a shutter button, like a real camera's half-press. */
+    /** Volume keys act as a shutter button, like a real camera. */
     private val shutterKeys = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     private val orientationListener by lazy {
@@ -51,28 +62,41 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            var granted by remember { mutableStateOf(hasCameraPermission()) }
-            var asked by remember { mutableStateOf(false) }
-            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-                granted = it
-                asked = true
-            }
-            LaunchedEffect(Unit) {
-                if (!granted) launcher.launch(Manifest.permission.CAMERA)
-            }
-            if (granted) {
-                CameraScreen(camera, shutterKeys)
-            } else {
-                PermissionScreen(
-                    showSettings = asked,
-                    onRequest = { launcher.launch(Manifest.permission.CAMERA) },
-                    onOpenSettings = {
-                        startActivity(
-                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
-                        )
-                    },
-                )
-            }
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    primary = Orange,
+                    onPrimary = Color.Black,
+                    surface = Color(0xFF1C1C1E),
+                    onSurface = Silver,
+                    background = Body,
+                ),
+            ) { AppContent() }
+        }
+    }
+
+    @Composable
+    private fun AppContent() {
+        var granted by remember { mutableStateOf(hasCameraPermission()) }
+        var asked by remember { mutableStateOf(false) }
+        val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+            granted = it
+            asked = true
+        }
+        LaunchedEffect(Unit) {
+            if (!granted) launcher.launch(Manifest.permission.CAMERA)
+        }
+        if (granted) {
+            CameraScreen(camera, settings, luts, shutterKeys)
+        } else {
+            PermissionScreen(
+                showSettings = asked,
+                onRequest = { launcher.launch(Manifest.permission.CAMERA) },
+                onOpenSettings = {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                    )
+                },
+            )
         }
     }
 
@@ -86,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         orientationListener.disable()
+        settings.flush()
         super.onStop()
     }
 
