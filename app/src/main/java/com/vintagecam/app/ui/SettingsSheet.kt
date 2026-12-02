@@ -146,7 +146,7 @@ fun SettingsSheet(
             Header("Date stamp")
             GlassCard {
                 SwitchRow("In ngày lên ảnh", s.dateOn) { v -> store.update { it.copy(dateOn = v) } }
-                AnimatedVisibility(s.dateOn) {
+                androidx.compose.animation.AnimatedVisibility(s.dateOn) {
                     Column {
                         Gap()
                         val sample = s.customDate ?: LocalDate.now()

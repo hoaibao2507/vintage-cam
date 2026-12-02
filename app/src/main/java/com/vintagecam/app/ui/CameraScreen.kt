@@ -433,7 +433,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     ZoomCapsule(cam, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
 
                     // short feedback after toggling a control
-                    AnimatedVisibility(
+                    // (fully qualified: the outer Column's scope would otherwise be picked)
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = hint != null,
                         enter = fadeIn() + slideInVertically { -it / 2 },
                         exit = fadeOut(),
