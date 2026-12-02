@@ -78,7 +78,7 @@ object AppUpdater {
             }
         } catch (t: Throwable) {
             Log.w(TAG, "update check failed", t)
-            if (manual) State.Failed("Không kiểm tra được bản mới. Kiểm tra kết nối mạng.") else State.Idle
+            if (manual) State.Failed("Không kiểm tra được bản mới (${t.message ?: "lỗi mạng"}). Thử lại sau ít phút.") else State.Idle
         }
     }
 
@@ -141,8 +141,73 @@ object AppUpdater {
             setRequestProperty("User-Agent", "VintageCam-Updater")
         }
 
+    /**
+     * Finds the newest release without relying on api.github.com, whose anonymous limit
+     * (60 requests/hour per IP, shared by everyone behind the same Wi-Fi or carrier NAT) made
+     * the check fail. Tries, in order:
+     * 1. `version.json` attached to the latest release (plain release download, no API limit);
+     * 2. the `releases/latest` web redirect, whose target names the tag `build-N`;
+     * 3. the REST API, as a last resort.
+     */
     private fun fetchLatest(): Release? {
-        val conn = open("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
+        val errors = mutableListOf<String>()
+        val sources = listOf<() -> Release?>({ fromVersionJson() }, { fromLatestRedirect() }, { fromApi() })
+        for (source in sources) {
+            try {
+                return source() ?: continue
+            } catch (t: Throwable) {
+                Log.w(TAG, "update source failed", t)
+                errors += t.message ?: t.javaClass.simpleName
+            }
+        }
+        if (errors.isNotEmpty()) throw IllegalStateException(errors.last())
+        return null
+    }
+
+    private val repo get() = BuildConfig.GITHUB_REPO
+
+    /** CI names the APK of build N "VintageCam-1.0.N.apk" and tags the release "build-N". */
+    private fun releaseFor(code: Int, notes: String = "", size: Long = -1L) = Release(
+        versionCode = code,
+        versionName = "1.0.$code",
+        apkUrl = "https://github.com/$repo/releases/download/build-$code/VintageCam-1.0.$code.apk",
+        size = size,
+        notes = notes,
+    )
+
+    private fun fromVersionJson(): Release? {
+        val conn = open("https://github.com/$repo/releases/latest/download/version.json")
+        try {
+            val code = conn.responseCode
+            if (code == 404) return null // older releases have no version.json
+            if (code != 200) error("HTTP $code")
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val versionCode = json.optInt("versionCode", -1).takeIf { it > 0 } ?: return null
+            val apk = json.optString("apk").takeIf { it.isNotBlank() }
+            return releaseFor(versionCode, json.optString("notes").trim()).let { r ->
+                if (apk == null) r
+                else r.copy(apkUrl = "https://github.com/$repo/releases/download/build-$versionCode/$apk")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fromLatestRedirect(): Release? {
+        val conn = open("https://github.com/$repo/releases/latest").apply { instanceFollowRedirects = false }
+        try {
+            val code = conn.responseCode
+            if (code !in 300..399) error("HTTP $code")
+            val location = conn.getHeaderField("Location") ?: return null
+            val n = Regex("""/tag/build-(\d+)""").find(location)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            return releaseFor(n)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun fromApi(): Release? {
+        val conn = open("https://api.github.com/repos/$repo/releases/latest")
         conn.setRequestProperty("Accept", "application/vnd.github+json")
         try {
             if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")

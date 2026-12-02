@@ -71,7 +71,15 @@ jobs:
             printf '%s\n\n' "${COMMIT_MSG:-Bản build tự động}"
             echo "Commit ${{ github.sha }}. Cập nhật ngay trong app (Cài đặt → Kiểm tra cập nhật) hoặc tải file .apk bên dưới."
           } > notes.md
-          gh release create "build-${{ github.run_number }}" out/*.apk \
+          # Read by the in-app updater via releases/latest/download/version.json
+          # (a plain download, not subject to the GitHub API rate limit).
+          jq -n \
+            --argjson code ${{ github.run_number }} \
+            --arg name "1.0.${{ github.run_number }}" \
+            --arg apk "VintageCam-1.0.${{ github.run_number }}.apk" \
+            --arg notes "${COMMIT_MSG:-}" \
+            '{versionCode: $code, versionName: $name, apk: $apk, notes: $notes}' > out/version.json
+          gh release create "build-${{ github.run_number }}" out/*.apk out/version.json \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Vintage Cam 1.0.${{ github.run_number }}" \
