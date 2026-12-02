@@ -25,15 +25,14 @@ import java.nio.FloatBuffer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sin
 
 /**
  * Full-resolution, smooth viewfinder: the camera preview goes into an OES texture and a
  * fragment shader applies the same steps as [com.vintagecam.filter.VintageEngine].
- * The glow is approximated with a ring of taps instead of the CPU's blurred map.
+ * The glow is built like the CPU's: graded highlights rendered small (~160 px short side),
+ * blurred in two cheap passes, then sampled once per pixel.
  */
 class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
@@ -42,6 +41,12 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     @Volatile var look: Look? = null
     @Volatile var stamp: Stamp? = null
     @Volatile var mirror: Boolean = false
+
+    /** 0 = full quality · 1 = warm: no softness pass · 2 = hot: no glow either. */
+    @Volatile private var quality = 0
+    /** Shader pixels per view pixel; the display compositor scales the surface up for free. */
+    private var renderScale = 1f
+    @Volatile private var surfaceScale = 1f
 
     /** Rounded corners are drawn by the shader (a SurfaceView cannot be clipped by Compose). */
     @Volatile var cornerRadiusPx: Float = 0f
@@ -61,6 +66,40 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         preserveEGLContextOnPause = true
         setRenderer(renderer)
         renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    /**
+     * Lowers the GPU load when the phone is hot or saving battery ([level] 0, 1 or 2): fewer
+     * shader passes, and a smaller surface that the display hardware stretches to fit.
+     * Call on the main thread.
+     */
+    fun setQuality(level: Int) {
+        quality = level.coerceIn(0, 2)
+        val scale = when (quality) { 0 -> 1f; 1 -> 0.8f; else -> 0.6f }
+        if (scale != renderScale) {
+            renderScale = scale
+            applyRenderScale()
+        }
+    }
+
+    private fun applyRenderScale() {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        if (renderScale >= 0.999f) {
+            holder.setSizeFromLayout()
+            surfaceScale = 1f
+        } else {
+            val sw = max(1, (w * renderScale).toInt())
+            val sh = max(1, (h * renderScale).toInt())
+            holder.setFixedSize(sw, sh)
+            surfaceScale = sw.toFloat() / w
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (renderScale < 0.999f) applyRenderScale()
     }
 
     private class CamSurface(val tex: Int, val st: SurfaceTexture, val width: Int, val height: Int) {
@@ -89,9 +128,21 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var failed = false
         private var aPos = -1
         private val loc = HashMap<String, Int>()
-        private val glowOffsets = FloatArray(24)
         private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
+
+        // Glow: two small render targets ping-ponged through a separable blur.
+        private var blurProgram = 0
+        private var bPos = -1
+        private var bSrc = -1
+        private var bStep = -1
+        private var bK = -1
+        private val glowTex = IntArray(2)
+        private val glowFbo = IntArray(2)
+        private var glowW = 0
+        private var glowH = 0
+        private var glowOk = false
+        private var blurK = 0f
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             try {
@@ -101,8 +152,23 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 uploadedLut = null
                 uploadedStamp = null
                 loc.clear()
+                glowTex.fill(0)
+                glowFbo.fill(0)
+                glowW = 0
+                glowH = 0
+                glowOk = false
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 aPos = GLES20.glGetAttribLocation(program, "aPos")
+                // Without the blur program the viewfinder still works, just without glow.
+                blurProgram = runCatching { buildProgram(BLUR_VERTEX_SHADER, BLUR_FRAGMENT_SHADER) }
+                    .onFailure { Log.w(TAG, "glow blur unavailable", it) }
+                    .getOrDefault(0)
+                if (blurProgram != 0) {
+                    bPos = GLES20.glGetAttribLocation(blurProgram, "aPos")
+                    bSrc = GLES20.glGetUniformLocation(blurProgram, "uSrc")
+                    bStep = GLES20.glGetUniformLocation(blurProgram, "uStep")
+                    bK = GLES20.glGetUniformLocation(blurProgram, "uK")
+                }
                 val ids = IntArray(3)
                 GLES20.glGenTextures(3, ids, 0)
                 curveTex = ids[0]; lutTex = ids[1]; stampTex = ids[2]
@@ -189,6 +255,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 draw(cs, lk)
             } catch (t: Throwable) {
                 Log.e(TAG, "draw failed", t)
+                // don't leave a glow target bound for the next frame
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             }
         }
 
@@ -246,24 +314,15 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val l11 = texMatrix[1] * m[1] + texMatrix[5] * m[4]
             fun step(du: Float, dv: Float) = floatArrayOf(l00 * du + l01 * dv, l10 * du + l11 * dv)
 
+            val q = quality
             val longSide = max(viewW, viewH)
-            val softK = lk.softK.let { if (abs(it) > 0.02f) it else 0f }
+            val softK = if (q >= 1) 0f else lk.softK.let { if (abs(it) > 0.02f) it else 0f }
             val blurPx = lk.softRadius(longSide) * 0.7f
             val blurX = step(blurPx / viewW, 0f)
             val blurY = step(0f, blurPx / viewH)
-            // Glow taps: two rings of 6 (≈1σ and ≈2σ of the photo's blur, σ ≈ 4% of the short
-            // side), precomputed here instead of per pixel in the shader.
-            val short = min(viewW, viewH).toFloat()
-            for (i in 0 until 12) {
-                val outer = i >= 6
-                val radius = short * if (outer) 0.085f else 0.04f
-                val a = (i % 6) * (Math.PI / 3).toFloat() + if (outer) (Math.PI / 6).toFloat() else 0f
-                val o = step(cos(a) * radius / viewW, sin(a) * radius / viewH)
-                glowOffsets[i * 2] = o[0]
-                glowOffsets[i * 2 + 1] = o[1]
-            }
+            val bloom = if (q >= 2) 0f else lk.glowAmount()
+            val useGlow = bloom > 0f && blurProgram != 0 && ensureGlowTargets()
 
-            GLES20.glViewport(0, 0, viewW, viewH)
             GLES20.glUseProgram(program)
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -303,12 +362,20 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(u("uSoftK"), softK)
             GLES20.glUniform2f(u("uBlurX"), blurX[0], blurX[1])
             GLES20.glUniform2f(u("uBlurY"), blurY[0], blurY[1])
-            GLES20.glUniform1f(u("uBloom"), lk.glowAmount())
+            GLES20.glUniform1f(u("uBloom"), if (useGlow) bloom else 0f)
             GLES20.glUniform1f(u("uBloomThr"), p.bloomThreshold)
-            GLES20.glUniform2fv(u("uGlowOff"), 12, glowOffsets, 0)
+            GLES20.glUniform1i(u("uGlow"), 4)
+            if (useGlow) {
+                // 2×2 taps per small glow pixel, so the downsampled highlights don't shimmer
+                val dx = step(0.25f / glowW, 0f)
+                val dy = step(0f, 0.25f / glowH)
+                GLES20.glUniform2f(u("uDownX"), dx[0], dx[1])
+                GLES20.glUniform2f(u("uDownY"), dy[0], dy[1])
+            }
             val bg = outsideColor
             GLES20.glUniform3f(u("uBg"), bg[0], bg[1], bg[2])
-            GLES20.glUniform1f(u("uCorner"), cornerRadiusPx)
+            // corner radius is in view pixels; the surface may be smaller than the view
+            GLES20.glUniform1f(u("uCorner"), cornerRadiusPx * surfaceScale)
             GLES20.glUniform1f(u("uVignette"), lk.vignetteAmount())
             GLES20.glUniform1f(u("uGrain"), lk.grainAmount(longSide))
             GLES20.glUniform1f(u("uChroma"), lk.chromaAmount(longSide))
@@ -317,10 +384,85 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(u("uSeed"), frame * 7.31f)
             GLES20.glUniform1i(u("uUseStamp"), if (stp != null) 1 else 0)
 
-            GLES20.glEnableVertexAttribArray(aPos)
-            GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad)
+            if (useGlow) {
+                // 1. graded highlights into the small target (unit 4 unbound: no feedback loop)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, glowFbo[0])
+                GLES20.glViewport(0, 0, glowW, glowH)
+                GLES20.glUniform1i(u("uPass"), 1)
+                drawQuad(aPos)
+                // 2. wide blur: horizontal into target 1, vertical back into target 0
+                blur(glowTex[0], glowFbo[1], 1f / glowW, 0f)
+                blur(glowTex[1], glowFbo[0], 0f, 1f / glowH)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glUseProgram(program)
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[0])
+            }
+
+            // 3. the picture, one sample of the blurred glow per pixel
+            GLES20.glViewport(0, 0, viewW, viewH)
+            GLES20.glUniform1i(u("uPass"), 0)
+            drawQuad(aPos)
+        }
+
+        private fun drawQuad(attr: Int) {
+            GLES20.glEnableVertexAttribArray(attr)
+            GLES20.glVertexAttribPointer(attr, 2, GLES20.GL_FLOAT, false, 0, quad)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-            GLES20.glDisableVertexAttribArray(aPos)
+            GLES20.glDisableVertexAttribArray(attr)
+        }
+
+        /** One direction of the glow's Gaussian blur, from texture [src] into framebuffer [dstFbo]. */
+        private fun blur(src: Int, dstFbo: Int, du: Float, dv: Float) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dstFbo)
+            GLES20.glViewport(0, 0, glowW, glowH)
+            GLES20.glUseProgram(blurProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, src)
+            GLES20.glUniform1i(bSrc, 4)
+            GLES20.glUniform2f(bStep, du * BLUR_TAP_SPACING, dv * BLUR_TAP_SPACING)
+            GLES20.glUniform1f(bK, blurK)
+            drawQuad(bPos)
+        }
+
+        /**
+         * (Re)creates the two small glow targets for the current surface size. Their short side
+         * is [GLOW_SHORT_SIDE] px, like the CPU engine's glow map. Returns false if unsupported.
+         */
+        private fun ensureGlowTargets(): Boolean {
+            val s = GLOW_SHORT_SIDE.toFloat() / max(1, min(viewW, viewH))
+            val w = max(8, (viewW * s).toInt())
+            val h = max(8, (viewH * s).toInt())
+            if (glowTex[0] != 0 && w == glowW && h == glowH) return glowOk
+            if (glowTex[0] == 0) {
+                GLES20.glGenTextures(2, glowTex, 0)
+                GLES20.glGenFramebuffers(2, glowFbo, 0)
+            }
+            var ok = true
+            for (i in 0 until 2) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[i])
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+                )
+                setLinearClamp(GLES20.GL_TEXTURE_2D)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, glowFbo[i])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, glowTex[i], 0,
+                )
+                ok = ok && GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            glowW = w
+            glowH = h
+            glowOk = ok
+            // σ ≈ 4 % of the short side, as the photo's glow (3 box blurs of radius short/24)
+            val sigmaTaps = 0.0405f * min(w, h) / BLUR_TAP_SPACING
+            blurK = 1f / (2f * sigmaTaps * sigmaTaps)
+            if (!ok) Log.w(TAG, "glow targets incomplete: viewfinder glow off")
+            return ok
         }
 
         private fun u(name: String): Int = loc.getOrPut(name) { GLES20.glGetUniformLocation(program, name) }
@@ -373,6 +515,41 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
     private companion object {
         const val TAG = "GlViewfinder"
+
+        /** Short side of the glow targets, as the CPU engine's glow map. */
+        const val GLOW_SHORT_SIDE = 160
+        /** Glow blur taps sit this many texels apart (bilinear filtering fills the gaps). */
+        const val BLUR_TAP_SPACING = 2f
+
+        const val BLUR_VERTEX_SHADER = """#version 300 es
+in vec2 aPos;
+out vec2 vT;
+void main() {
+    vT = aPos * 0.5 + 0.5;
+    gl_Position = vec4(aPos, 0.0, 1.0);
+}
+"""
+
+        /** 13-tap Gaussian along [uStep]; [uK] = 1 / (2σ²) with σ in taps. */
+        const val BLUR_FRAGMENT_SHADER = """#version 300 es
+precision mediump float;
+in vec2 vT;
+out vec4 outColor;
+uniform sampler2D uSrc;
+uniform vec2 uStep;
+uniform float uK;
+void main() {
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = -6; i <= 6; i++) {
+        float f = float(i);
+        float w = exp(-f * f * uK);
+        acc += texture(uSrc, vT + uStep * f).rgb * w;
+        wsum += w;
+    }
+    outColor = vec4(acc / wsum, 1.0);
+}
+"""
 
         /** Row-major 2D affine: x' = a x + b y + c ; y' = d x + e y + f. */
         fun affine(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float) = floatArrayOf(a, b, c, d, e, f, 0f, 0f, 1f)
@@ -461,7 +638,10 @@ uniform vec2 uBlurX;
 uniform vec2 uBlurY;
 uniform float uBloom;
 uniform float uBloomThr;
-uniform vec2 uGlowOff[12];
+uniform sampler2D uGlow;
+uniform vec2 uDownX;
+uniform vec2 uDownY;
+uniform int uPass;
 uniform vec3 uBg;
 uniform float uCorner;
 uniform float uVignette;
@@ -500,6 +680,18 @@ vec3 grade(vec3 c) {
 }
 
 void main() {
+    if (uPass == 1) {
+        // Glow source, drawn into a small target: the graded picture, kept where it is bright.
+        vec3 s = 0.25 * (texture(uCam, vTex + uDownX + uDownY).rgb
+                       + texture(uCam, vTex + uDownX - uDownY).rgb
+                       + texture(uCam, vTex - uDownX + uDownY).rgb
+                       + texture(uCam, vTex - uDownX - uDownY).rgb);
+        vec3 g = grade(s);
+        float k = clamp((luma(g) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
+        outColor = vec4(g * k, 1.0);
+        return;
+    }
+
     vec3 c = texture(uCam, vTex).rgb;
     if (uSoftK != 0.0) {
         vec3 b = texture(uCam, vTex + uBlurX + uBlurY).rgb
@@ -512,15 +704,9 @@ void main() {
     vec3 col = grade(c);
 
     if (uBloom > 0.0) {
-        // Like VintageEngine: the glow comes from the *graded* image, blurred wide.
-        // Weights approximate a Gaussian: centre 0.12, inner ring 0.56, outer ring 0.32.
-        float kc = clamp((luma(col) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
-        vec3 glow = col * kc * 0.12;
-        for (int i = 0; i < 12; i++) {
-            vec3 s = grade(texture(uCam, vTex + uGlowOff[i]).rgb);
-            float k = clamp((luma(s) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
-            glow += s * k * (i < 6 ? 0.56 / 6.0 : 0.32 / 6.0);
-        }
+        // Like VintageEngine: graded highlights, downsampled and blurred wide (earlier passes).
+        // The small target was drawn with GL's y-up rows; vUv runs top-down.
+        vec3 glow = texture(uGlow, vec2(vUv.x, 1.0 - vUv.y)).rgb;
         col = 1.0 - (1.0 - col) * (1.0 - glow * uBloom);
     }
 

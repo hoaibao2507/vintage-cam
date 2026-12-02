@@ -127,6 +127,7 @@ import com.vintagecam.app.camera.Gallery
 import com.vintagecam.app.camera.GlViewfinder
 import com.vintagecam.app.camera.LutStore
 import com.vintagecam.app.camera.PhotoDeveloper
+import com.vintagecam.app.camera.PowerGuard
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.SettingsStore
@@ -203,6 +204,43 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         scope.launch { refreshPhotos() }
     }
 
+    // Heat and Battery Saver: the viewfinder backs off before the system has to throttle.
+    val power = remember { PowerGuard(context.applicationContext) }
+    DisposableEffect(power) {
+        power.start()
+        onDispose { power.stop() }
+    }
+    val powerStatus by power.status.collectAsStateWithLifecycle()
+    // Back off at once, but only work harder again after things have stayed calm for a while,
+    // so a phone hovering at a threshold doesn't keep resizing the viewfinder.
+    var powerLevel by remember { mutableStateOf(PowerGuard.Level.NORMAL) }
+    LaunchedEffect(powerStatus.level) {
+        val target = powerStatus.level
+        if (target < powerLevel) delay(20_000)
+        if (target > powerLevel) powerStatus.reason?.let { showHint("$it: khung ngắm giảm tải") }
+        powerLevel = target
+    }
+    LaunchedEffect(powerLevel, glView) {
+        glView?.setQuality(powerLevel.ordinal)
+        cam.lcdMaxFps = when (powerLevel) {
+            PowerGuard.Level.NORMAL -> 20
+            PowerGuard.Level.WARM -> 12
+            PowerGuard.Level.HOT -> 8
+        }
+    }
+
+    // The viewer covers the viewfinder: after a moment, let the camera sleep. A quick look
+    // keeps it running so closing the viewer doesn't flash black.
+    var cameraAsleep by remember { mutableStateOf(false) }
+    LaunchedEffect(viewerOpen) {
+        if (viewerOpen) {
+            delay(1500)
+            cameraAsleep = true
+        } else {
+            cameraAsleep = false
+        }
+    }
+
     LaunchedEffect(Unit) { luts.load() }
     LaunchedEffect(Unit) { refreshPhotos() }
     LaunchedEffect(Unit) { AppUpdater.check(context, manual = false) }
@@ -215,7 +253,11 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(s.ev) { cam.setEv(s.ev) }
     LaunchedEffect(s.wb) { cam.setWhiteBalance(s.wb) }
     // The still stream is sized to the chosen resolution, so changing it rebinds the camera.
-    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution) {
+    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution, cameraAsleep) {
+        if (cameraAsleep) {
+            cam.unbind()
+            return@LaunchedEffect
+        }
         if (smooth && glView == null) return@LaunchedEffect
         val mode = if (smooth) ViewfinderMode.SMOOTH else ViewfinderMode.LCD
         cam.bind(owner, lens, mode, if (smooth) glView else null, s.resolution.longSide) { message = it }
@@ -302,8 +344,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     }
     LaunchedEffect(Unit) {
         shutterKeys.collect {
-            viewerOpen = false
-            shoot()
+            // In the viewer the camera may be asleep: a press first brings the viewfinder back.
+            if (viewerOpen) viewerOpen = false else shoot()
         }
     }
 
@@ -628,14 +670,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 Spacer(Modifier.weight(1f))
                 ShutterButton(enabled = !busy && importing == null, countdown = countdown, onClick = shoot)
                 Spacer(Modifier.weight(1f))
-                val turn by animateFloatAsState(flipTurns * 180f, tween(380), label = "flip")
-                GlassIconButton(
-                    Icons.Outlined.Cameraswitch,
-                    "Đổi camera",
-                    size = 52.dp,
-                    tone = GlassTone.DARK,
-                    iconRotation = turn,
-                ) {
+                FlipCameraButton(flipTurns) {
                     haptic(false)
                     flipTurns++
                     lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
@@ -907,6 +942,20 @@ private fun GridOverlay() {
             drawLine(c, Offset(0f, h * i / 3f), Offset(w, h * i / 3f), 0.8.dp.toPx())
         }
     }
+}
+
+/** Its own composable, so the half-turn animation redraws only this button, not the screen. */
+@Composable
+private fun FlipCameraButton(turns: Int, onClick: () -> Unit) {
+    val turn by animateFloatAsState(turns * 180f, tween(380), label = "flip")
+    GlassIconButton(
+        Icons.Outlined.Cameraswitch,
+        "Đổi camera",
+        size = 52.dp,
+        tone = GlassTone.DARK,
+        iconRotation = turn,
+        onClick = onClick,
+    )
 }
 
 /** Where the photo viewer grows from: the thumbnail, bottom-left. */

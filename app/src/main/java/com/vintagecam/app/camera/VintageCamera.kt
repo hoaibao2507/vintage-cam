@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import android.util.Size
 import android.view.Surface
@@ -79,10 +80,20 @@ class VintageCamera(private val context: Context) {
 
     @Volatile var lensFacing: Int = CameraSelector.LENS_FACING_BACK
         private set
+
+    /**
+     * LCD viewfinder frame cap. Each frame runs the full colour engine on the CPU, so this is
+     * the main lever on heat in that mode; an old camera's screen was choppy anyway.
+     */
+    @Volatile var lcdMaxFps: Int = 20
+    private var lastLcdAt = 0L
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var targetRotation = Surface.ROTATION_0
     private var ev = 0f
     private var wb = WhiteBalance.AUTO
+    /** Zoom to restore when the same camera is bound again (after sleeping, or a resume). */
+    private var wantedZoom = 1f
+    private var boundLens = -1
 
     private var camera: Camera? = null
     private var preview: Preview? = null
@@ -121,6 +132,8 @@ class VintageCamera(private val context: Context) {
         onError: (String) -> Unit,
     ) {
         lensFacing = lens
+        if (lens != boundLens) wantedZoom = 1f
+        boundLens = lens
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -190,10 +203,35 @@ class VintageCamera(private val context: Context) {
                 c.flashMode = if (cam.cameraInfo.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF
                 applyEv()
                 applyWhiteBalance()
+                if (wantedZoom != 1f) {
+                    val z = cam.cameraInfo.zoomState.value
+                    val r = if (z != null) wantedZoom.coerceIn(z.minZoomRatio, z.maxZoomRatio) else wantedZoom
+                    cam.cameraControl.setZoomRatio(r)
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
                 onError("Không mở được camera: ${e.message}")
             }
+        }, mainExecutor)
+    }
+
+    /**
+     * Lets the camera sleep (e.g. while the photo viewer covers the screen): the sensor, the
+     * ISP and the viewfinder all stop. [bind] wakes it again.
+     */
+    fun unbind() {
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            try {
+                boundOwner?.let { o -> camera?.cameraInfo?.zoomState?.removeObservers(o) }
+                future.get().unbindAll()
+            } catch (e: Exception) {
+                Log.w(TAG, "unbind failed", e)
+            }
+            analysis?.clearAnalyzer()
+            reference?.clearAnalyzer()
+            camera = null; preview = null; analysis = null; capture = null; reference = null
+            refHist = null
         }, mainExecutor)
     }
 
@@ -225,7 +263,9 @@ class VintageCamera(private val context: Context) {
 
     fun setZoom(ratio: Float) {
         val z = _zoom.value
-        camera?.cameraControl?.setZoomRatio(ratio.coerceIn(z.min, z.max))
+        val r = ratio.coerceIn(z.min, z.max)
+        wantedZoom = r
+        camera?.cameraControl?.setZoomRatio(r)
     }
 
     fun setEv(value: Float) {
@@ -292,6 +332,13 @@ class VintageCamera(private val context: Context) {
     }
 
     private fun onFrame(image: ImageProxy) {
+        // Frames beyond the cap are dropped before any work is done.
+        val now = SystemClock.uptimeMillis()
+        if (now - lastLcdAt < 1000L / lcdMaxFps.coerceAtLeast(1)) {
+            image.close()
+            return
+        }
+        lastLcdAt = now
         try {
             val w = image.width
             val h = image.height
@@ -320,10 +367,12 @@ class VintageCamera(private val context: Context) {
             }
 
             // The LCD frames come from the preview pipeline too: use them as the tone reference.
-            val hist = IntArray(3 * ToneMatch.BINS)
-            ToneMatch.accumulate(px, w * h, 3, hist)
-            refHist = hist
-            refTime = System.currentTimeMillis()
+            if (System.currentTimeMillis() - refTime >= REF_INTERVAL_MS) {
+                val hist = IntArray(3 * ToneMatch.BINS)
+                ToneMatch.accumulate(px, w * h, 3, hist)
+                refHist = hist
+                refTime = System.currentTimeMillis()
+            }
 
             val degrees = image.imageInfo.rotationDegrees
             VintageEngine.process(px, w, h, look, frameNo++, parallel = true)
@@ -341,8 +390,15 @@ class VintageCamera(private val context: Context) {
         }
     }
 
-    /** Smooth mode: records the RGB histogram of a small preview-pipeline frame. */
+    /**
+     * Smooth mode: records the RGB histogram of a small preview-pipeline frame. A few per
+     * second are plenty for matching a photo, so the rest are dropped unread.
+     */
     private fun onReference(image: ImageProxy) {
+        if (System.currentTimeMillis() - refTime < REF_INTERVAL_MS) {
+            image.close()
+            return
+        }
         try {
             val w = image.width
             val h = image.height
@@ -567,5 +623,7 @@ class VintageCamera(private val context: Context) {
         const val PREVIEW_DECODE_SIDE = 1024
         /** …and developed at most this big: sharp on a phone screen, ~10× less work than 12 MP. */
         const val PREVIEW_LONG_SIDE = 1440
+        /** How often the tone reference is refreshed from the preview stream. */
+        const val REF_INTERVAL_MS = 150L
     }
 }

@@ -21,6 +21,10 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - **Mượt (GPU)**: shader OpenGL ES 3, độ phân giải cao, 30–60 fps.
 - **LCD cổ**: 640×480, thô và hơi giật như màn hình máy ảnh cũ.
 - Cả hai chế độ dùng chung công thức màu với ảnh lưu.
+- Tiết kiệm pin và mát máy:
+  - Hiệu ứng glow được tính ở độ phân giải nhỏ rồi làm mờ, giống cách làm với ảnh lưu. GPU làm việc ít hơn khoảng 5 lần so với trước.
+  - Khi máy ấm lên hoặc bật Tiết kiệm pin, khung ngắm tự giảm tải: bỏ bước làm nét, render ở độ phân giải thấp hơn. Khi máy rất nóng thì tắt thêm glow trên khung ngắm (ảnh lưu vẫn đủ hiệu ứng). Chế độ LCD cổ giảm từ 20 xuống 12 rồi 8 hình/giây.
+  - Mở trình xem ảnh quá 1,5 giây thì camera tạm nghỉ, đóng lại là chạy tiếp và giữ nguyên mức zoom.
 - Ảnh lưu khớp màu với khung ngắm: lúc chụp, app lấy một khung hình nhỏ từ luồng xem trước làm mốc rồi chỉnh tông ảnh chụp theo mốc đó trước khi áp màu. Mục đích là bù việc điện thoại xử lý ảnh tĩnh khác ảnh xem trước. Khi bật flash sau thì bỏ qua bước này, vì flash làm ảnh khác hẳn khung xem trước.
 
 **Chụp ảnh**
