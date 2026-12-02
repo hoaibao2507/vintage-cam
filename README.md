@@ -21,6 +21,7 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - **Mượt (GPU)**: shader OpenGL ES 3, độ phân giải cao, 30–60 fps.
 - **LCD cổ**: 640×480, thô và hơi giật như màn hình máy ảnh cũ.
 - Cả hai chế độ dùng chung công thức màu với ảnh lưu.
+- Ảnh lưu khớp màu với khung ngắm: lúc chụp, app lấy một khung hình nhỏ từ luồng xem trước làm mốc rồi chỉnh tông ảnh chụp theo mốc đó trước khi áp màu. Mục đích là bù việc điện thoại xử lý ảnh tĩnh khác ảnh xem trước. Khi bật flash sau thì bỏ qua bước này, vì flash làm ảnh khác hẳn khung xem trước.
 
 **Chụp ảnh**
 - Độ phân giải 2 / 5 / 8 / 12 MP.
@@ -44,8 +45,15 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - Ảnh được xử lý với tông màu hiện tại. Date stamp lấy ngày chụp gốc trong EXIF.
 
 **Giao diện**
-- Phong cách liquid glass: thanh công cụ dạng viên kính, dock công cụ một chạm, bộ chọn tông màu có chấm màu xem trước, nền phát sáng nhẹ theo tông đang chọn.
-- Trang Cài đặt chia nhóm, dùng nút chọn dạng segmented và công tắc.
+- Phong cách "Fresh Analog" trên nền kính mờ (liquid glass):
+  - Nền màu than ấm, một màu nhấn cam san hô duy nhất cho trạng thái đang bật hoặc đang chọn, chữ trắng ngà.
+  - Icon nét mảnh, số hiển thị dạng tabular nên không bị nhảy khi giá trị đổi.
+- Bố cục ba tầng:
+  - Thanh trên: Flash, Hẹn giờ, Lưới ở bên trái; Thư viện và Cài đặt ở bên phải.
+  - Khung ngắm bo góc 24dp.
+  - Cụm điều khiển dưới: dải tông màu (có chấm màu xem trước), dải công cụ nhanh, rồi hàng nút chụp.
+- Rung nhẹ khi bật/tắt, nút chụp lún xuống khi bấm, khung ngắm tối thoáng qua khi chụp.
+- Trang Cài đặt chia nhóm, dùng nút chọn dạng segmented và công tắc. Có thêm màu chữ ngày **Trắng ngà**.
 
 **Tự cập nhật**
 - Mỗi lần mở app, Vintage Cam kiểm tra bản mới trên GitHub Releases. Có bản mới thì hiện thông báo: bấm **Cập nhật** để tải và cài đè ngay trong app.

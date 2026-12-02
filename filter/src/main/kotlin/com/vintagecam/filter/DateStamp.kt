@@ -31,7 +31,9 @@ enum class StampColor(
 ) {
     ORANGE(1.0f, 0.60f, 0.20f, 1.0f, 0.42f, 0.08f),
     YELLOW(1.0f, 0.86f, 0.32f, 1.0f, 0.70f, 0.10f),
-    RED(1.0f, 0.30f, 0.18f, 1.0f, 0.12f, 0.06f);
+    RED(1.0f, 0.30f, 0.18f, 1.0f, 0.12f, 0.06f),
+    /** Warm ivory digits with an amber halo. */
+    IVORY(1.0f, 0.96f, 0.88f, 1.0f, 0.74f, 0.42f);
 
     /** sRGB colour of the digits as 0xRRGGBB, for UI swatches. */
     val rgb: Int get() = (VintageEngine.clamp255(coreR) shl 16) or (VintageEngine.clamp255(coreG) shl 8) or VintageEngine.clamp255(coreB)

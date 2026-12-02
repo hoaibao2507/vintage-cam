@@ -13,6 +13,7 @@ import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.StampColor
+import com.vintagecam.filter.ToneMatch
 import com.vintagecam.filter.VintageEngine
 import java.text.SimpleDateFormat
 import java.time.LocalDate
@@ -68,12 +69,16 @@ object PhotoDeveloper {
         jpegQuality: Int,
         folder: String,
         prefix: String = "VC",
+        /** Curves from [ToneMatch.build] that bring the still in line with the preview. */
+        tone: IntArray? = null,
     ): VintageCamera.Shot {
         val w = bitmap.width
         val h = bitmap.height
         val px = IntArray(w * h)
         bitmap.getPixels(px, 0, w, 0, 0, w, h)
         bitmap.recycle()
+
+        tone?.let { ToneMatch.apply(px, it) }
 
         VintageEngine.process(px, w, h, look, seed = System.nanoTime().toInt(), parallel = true)
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }

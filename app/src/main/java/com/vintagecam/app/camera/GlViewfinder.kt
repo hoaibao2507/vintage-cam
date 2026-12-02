@@ -89,7 +89,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var failed = false
         private var aPos = -1
         private val loc = HashMap<String, Int>()
-        private val glowOffsets = FloatArray(16)
+        private val glowOffsets = FloatArray(24)
         private val quad: FloatBuffer = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             .apply { put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)); position(0) }
 
@@ -251,11 +251,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val blurPx = lk.softRadius(longSide) * 0.7f
             val blurX = step(blurPx / viewW, 0f)
             val blurY = step(0f, blurPx / viewH)
-            // 8 taps on a ring for the glow, precomputed here instead of per pixel in the shader.
-            val glowPx = 0.05f * min(viewW, viewH)
-            for (i in 0 until 8) {
-                val a = i * (Math.PI / 4).toFloat()
-                val o = step(cos(a) * glowPx / viewW, sin(a) * glowPx / viewH)
+            // Glow taps: two rings of 6 (≈1σ and ≈2σ of the photo's blur, σ ≈ 4% of the short
+            // side), precomputed here instead of per pixel in the shader.
+            val short = min(viewW, viewH).toFloat()
+            for (i in 0 until 12) {
+                val outer = i >= 6
+                val radius = short * if (outer) 0.085f else 0.04f
+                val a = (i % 6) * (Math.PI / 3).toFloat() + if (outer) (Math.PI / 6).toFloat() else 0f
+                val o = step(cos(a) * radius / viewW, sin(a) * radius / viewH)
                 glowOffsets[i * 2] = o[0]
                 glowOffsets[i * 2 + 1] = o[1]
             }
@@ -302,7 +305,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform2f(u("uBlurY"), blurY[0], blurY[1])
             GLES20.glUniform1f(u("uBloom"), lk.glowAmount())
             GLES20.glUniform1f(u("uBloomThr"), p.bloomThreshold)
-            GLES20.glUniform2fv(u("uGlowOff"), 8, glowOffsets, 0)
+            GLES20.glUniform2fv(u("uGlowOff"), 12, glowOffsets, 0)
             val bg = outsideColor
             GLES20.glUniform3f(u("uBg"), bg[0], bg[1], bg[2])
             GLES20.glUniform1f(u("uCorner"), cornerRadiusPx)
@@ -458,7 +461,7 @@ uniform vec2 uBlurX;
 uniform vec2 uBlurY;
 uniform float uBloom;
 uniform float uBloomThr;
-uniform vec2 uGlowOff[8];
+uniform vec2 uGlowOff[12];
 uniform vec3 uBg;
 uniform float uCorner;
 uniform float uVignette;
@@ -509,13 +512,15 @@ void main() {
     vec3 col = grade(c);
 
     if (uBloom > 0.0) {
-        vec3 glow = vec3(0.0);
-        for (int i = 0; i < 8; i++) {
-            vec3 s = clamp(texture(uCam, vTex + uGlowOff[i]).rgb * uGain, 0.0, 1.0);
+        // Like VintageEngine: the glow comes from the *graded* image, blurred wide.
+        // Weights approximate a Gaussian: centre 0.12, inner ring 0.56, outer ring 0.32.
+        float kc = clamp((luma(col) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
+        vec3 glow = col * kc * 0.12;
+        for (int i = 0; i < 12; i++) {
+            vec3 s = grade(texture(uCam, vTex + uGlowOff[i]).rgb);
             float k = clamp((luma(s) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
-            glow += s * k;
+            glow += s * k * (i < 6 ? 0.56 / 6.0 : 0.32 / 6.0);
         }
-        glow *= 0.125;
         col = 1.0 - (1.0 - col) * (1.0 - glow * uBloom);
     }
 

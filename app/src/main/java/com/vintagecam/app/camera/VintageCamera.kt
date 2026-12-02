@@ -36,6 +36,7 @@ import com.vintagecam.filter.Look
 import com.vintagecam.filter.Presets
 import com.vintagecam.filter.StampColor
 import com.vintagecam.filter.StampFormat
+import com.vintagecam.filter.ToneMatch
 import com.vintagecam.filter.VintageEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -83,7 +84,12 @@ class VintageCamera(private val context: Context) {
     private var preview: Preview? = null
     private var analysis: ImageAnalysis? = null
     private var capture: ImageCapture? = null
+    private var reference: ImageAnalysis? = null
     private var boundOwner: LifecycleOwner? = null
+
+    /** RGB histogram of the latest preview-pipeline frame, and when it was taken. */
+    @Volatile private var refHist: IntArray? = null
+    @Volatile private var refTime = 0L
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
@@ -111,6 +117,9 @@ class VintageCamera(private val context: Context) {
                 boundOwner?.let { o -> camera?.cameraInfo?.zoomState?.removeObservers(o) }
                 provider.unbindAll()
                 camera = null; preview = null; analysis = null; capture = null
+                reference?.clearAnalyzer()
+                reference = null
+                refHist = null
                 _lcdFrame.value = null
 
                 val useCases = mutableListOf<UseCase>()
@@ -121,6 +130,16 @@ class VintageCamera(private val context: Context) {
                     p.setSurfaceProvider(glView.surfaceProvider)
                     preview = p
                     useCases += p
+                    // Tiny frames from the same preview pipeline: the tone reference that
+                    // makes saved photos match what the viewfinder showed.
+                    val r = ImageAnalysis.Builder()
+                        .setResolutionSelector(resolution(Size(320, 240)))
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                        .build()
+                    r.setAnalyzer(analysisExecutor, ::onReference)
+                    reference = r
+                    useCases += r
                 } else {
                     val a = ImageAnalysis.Builder()
                         .setResolutionSelector(resolution(Size(640, 480)))
@@ -141,7 +160,18 @@ class VintageCamera(private val context: Context) {
                 capture = c
                 useCases += c
 
-                val cam = provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
+                val cam = try {
+                    provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
+                } catch (e: Exception) {
+                    // Some cameras can't run a third stream: bind without the tone reference.
+                    val ref = reference ?: throw e
+                    Log.w(TAG, "binding without tone reference", e)
+                    ref.clearAnalyzer()
+                    reference = null
+                    useCases -= ref
+                    provider.unbindAll()
+                    provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
+                }
                 camera = cam
                 boundOwner = owner
                 cam.cameraInfo.zoomState.observe(owner) { z ->
@@ -264,6 +294,12 @@ class VintageCamera(private val context: Context) {
                 }
             }
 
+            // The LCD frames come from the preview pipeline too: use them as the tone reference.
+            val hist = IntArray(3 * ToneMatch.BINS)
+            ToneMatch.accumulate(px, w * h, 3, hist)
+            refHist = hist
+            refTime = System.currentTimeMillis()
+
             val degrees = image.imageInfo.rotationDegrees
             VintageEngine.process(px, w, h, look, frameNo++, parallel = true)
             val dw = VintageEngine.rotate(px, w, h, degrees, isFront, rotated)
@@ -278,6 +314,54 @@ class VintageCamera(private val context: Context) {
         } finally {
             image.close()
         }
+    }
+
+    /** Smooth mode: records the RGB histogram of a small preview-pipeline frame. */
+    private fun onReference(image: ImageProxy) {
+        try {
+            val w = image.width
+            val h = image.height
+            val plane = image.planes[0]
+            val rowStride = plane.rowStride
+            val pixelStride = plane.pixelStride
+            val buf = plane.buffer
+            val hist = IntArray(3 * ToneMatch.BINS)
+            var y = 0
+            while (y < h) {
+                var i = y * rowStride
+                var x = 0
+                while (x < w) {
+                    hist[buf.get(i).toInt() and 0xff]++
+                    hist[ToneMatch.BINS + (buf.get(i + 1).toInt() and 0xff)]++
+                    hist[2 * ToneMatch.BINS + (buf.get(i + 2).toInt() and 0xff)]++
+                    i += pixelStride * 2
+                    x += 2
+                }
+                y += 2
+            }
+            refHist = hist
+            refTime = System.currentTimeMillis()
+        } catch (t: Throwable) {
+            Log.w(TAG, "reference frame failed", t)
+        } finally {
+            image.close()
+        }
+    }
+
+    /** RGB histogram of a full-size still, sampled on a grid of roughly 300×225 points. */
+    private fun histogramOf(bmp: Bitmap): IntArray {
+        val hist = IntArray(3 * ToneMatch.BINS)
+        val w = bmp.width
+        val row = IntArray(w)
+        val stepX = maxOf(1, w / 300)
+        val stepY = maxOf(1, bmp.height / 225)
+        var y = 0
+        while (y < bmp.height) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            ToneMatch.accumulate(row, w, stepX, hist)
+            y += stepY
+        }
+        return hist
     }
 
     private fun nextBitmap(w: Int, h: Int): Bitmap {
@@ -301,24 +385,35 @@ class VintageCamera(private val context: Context) {
         val stamp = stamp
         val out = output
         val mirror = isFront
+        // A real flash lights the still but not the preview frames: don't match tones then.
+        val flashMayFire = !isFront && hasFlashUnit && flashMode != ImageCapture.FLASH_MODE_OFF
         c.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val prepared: Bitmap
+                var tone: IntArray? = null
                 try {
                     val rotation = image.imageInfo.rotationDegrees
                     val bitmap = try { image.toBitmap() } finally { image.close() }
                     mainExecutor.execute(onCaptured)
+                    val ref = refHist
+                    if (!flashMayFire && ref != null && System.currentTimeMillis() - refTime < 1500) {
+                        tone = runCatching { ToneMatch.build(histogramOf(bitmap), ref) }
+                            .onFailure { Log.w(TAG, "tone match failed", it) }
+                            .getOrNull()
+                    }
                     prepared = PhotoDeveloper.prepare(bitmap, rotation, mirror, out.longSide, out.ratio)
                 } catch (t: Throwable) {
                     Log.e(TAG, "prepare failed", t)
                     mainExecutor.execute { onFailure("Chụp thất bại: ${t.message}") }
                     return
                 }
+                val toneCurves = tone
                 developExecutor.execute {
                     try {
                         val shot = PhotoDeveloper.develop(
                             context, prepared, look,
                             stamp?.let { it.text() to it.color }, out.jpegQuality, out.folder,
+                            tone = toneCurves,
                         )
                         mainExecutor.execute { onSaved(shot) }
                     } catch (t: Throwable) {

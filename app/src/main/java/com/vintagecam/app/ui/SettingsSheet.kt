@@ -76,7 +76,7 @@ fun SettingsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = Color(0xF20E0E11),
+        containerColor = Color(0xF71A1816),
         contentColor = Silver,
         scrimColor = Color.Black.copy(alpha = 0.5f),
         dragHandle = {
@@ -85,7 +85,7 @@ fun SettingsSheet(
                     .padding(top = 10.dp, bottom = 6.dp)
                     .size(width = 40.dp, height = 5.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.25f)),
+                    .background(BorderSubtle),
             )
         },
     ) {
@@ -99,7 +99,7 @@ fun SettingsSheet(
         ) {
             Text(
                 "Cài đặt",
-                style = UiLabel.copy(fontSize = 26.sp, fontWeight = FontWeight.Black, color = Color.White),
+                style = UiLabel.copy(fontSize = 26.sp, fontWeight = FontWeight.Black),
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
             )
 
@@ -227,7 +227,7 @@ private fun UpdateCard() {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Vintage Cam ${AppUpdater.currentVersion}", style = UiLabel.copy(fontSize = 15.sp, color = Color.White, fontWeight = FontWeight.Bold))
+                Text("Vintage Cam ${AppUpdater.currentVersion}", style = UiLabel.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"))
                 val status = when (val s = state) {
                     AppUpdater.State.Checking -> "Đang kiểm tra…"
                     AppUpdater.State.UpToDate -> "Bạn đang dùng bản mới nhất"
@@ -271,7 +271,7 @@ private fun ColorDot(c: StampColor, selected: Boolean, onClick: () -> Unit) {
             Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .border(2.dp, if (selected) Color.White else Color.Transparent, CircleShape)
+                .border(2.dp, if (selected) Accent else BorderSubtle, CircleShape)
                 .padding(4.dp)
                 .clip(CircleShape)
                 .background(color)
@@ -281,7 +281,7 @@ private fun ColorDot(c: StampColor, selected: Boolean, onClick: () -> Unit) {
             if (selected) Icon(Icons.Rounded.Check, null, tint = OnLight, modifier = Modifier.size(16.dp))
         }
         Spacer(Modifier.height(4.dp))
-        Text(colorName(c), style = UiCaption.copy(color = if (selected) Color.White else SilverDark))
+        Text(colorName(c), style = UiCaption.copy(color = if (selected) TextPrimary else TextSecondary))
     }
 }
 
@@ -297,8 +297,8 @@ private fun Header(text: String) {
 @Composable
 private fun Label(text: String, value: String? = null) {
     Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = UiLabel.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Color.White), modifier = Modifier.weight(1f))
-        if (value != null) Text(value, style = UiLabel.copy(fontSize = 13.sp, color = Amber))
+        Text(text, style = UiLabel.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+        if (value != null) Text(value, style = Spec.copy(fontSize = 13.sp, color = Accent))
     }
 }
 
@@ -318,6 +318,7 @@ private fun colorName(c: StampColor) = when (c) {
     StampColor.ORANGE -> "Cam"
     StampColor.YELLOW -> "Vàng"
     StampColor.RED -> "Đỏ"
+    StampColor.IVORY -> "Trắng ngà"
 }
 
 private fun sharpnessLabel(s: Float) = when {

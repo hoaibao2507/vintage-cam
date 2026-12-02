@@ -87,6 +87,48 @@ class FilterPreviewTest {
     }
 
     @Test
+    fun toneMatchOfSameFrameIsIdentity() {
+        val px = gradient(256, 256)
+        val h = IntArray(768).also { ToneMatch.accumulate(px, px.size, 1, it) }
+        val curves = ToneMatch.build(h, h)!!
+        for (v in 0 until 768) assertTrue("level $v -> ${curves[v]}", abs(curves[v] - v % 256) <= 1)
+    }
+
+    @Test
+    fun toneMatchUndoesStillPipelineShift() {
+        val preview = gradient(256, 256)
+        // a "still" with a darker red curve, weaker green and a blue cast
+        val still = IntArray(preview.size) { i ->
+            val c = preview[i]
+            val r = (255 * Math.pow(((c shr 16) and 0xff) / 255.0, 1.2)).roundToInt()
+            val g = (((c shr 8) and 0xff) * 0.9).roundToInt()
+            val b = minOf(255, (c and 0xff) + 15)
+            (0xff shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val hs = IntArray(768).also { ToneMatch.accumulate(still, still.size, 1, it) }
+        val hp = IntArray(768).also { ToneMatch.accumulate(preview, preview.size, 1, it) }
+        val fixed = still.copyOf()
+        ToneMatch.apply(fixed, ToneMatch.build(hs, hp)!!)
+        var worst = 0
+        for (i in preview.indices) {
+            if ((preview[i] and 0xff) > 235) continue // blue clipped in the still: not recoverable
+            for (s in intArrayOf(16, 8, 0)) {
+                worst = max(worst, abs(((preview[i] shr s) and 0xff) - ((fixed[i] shr s) and 0xff)))
+            }
+        }
+        assertTrue("max channel diff after matching $worst", worst <= 8)
+    }
+
+    @Test
+    fun toneMatchRejectsDifferentScenes() {
+        val dark = IntArray(256 * 256) { 0xff101010.toInt() + (it % 16) * 0x010101 }
+        val bright = IntArray(256 * 256) { 0xffe0e0e0.toInt() + (it % 16) * 0x010101 }
+        val hd = IntArray(768).also { ToneMatch.accumulate(dark, dark.size, 1, it) }
+        val hb = IntArray(768).also { ToneMatch.accumulate(bright, bright.size, 1, it) }
+        assertTrue(ToneMatch.build(hd, hb) == null)
+    }
+
+    @Test
     fun stampFormats() {
         val d = LocalDate.of(2004, 8, 5)
         assertEquals("'04 08 05", StampFormat.SHORT.format(d))

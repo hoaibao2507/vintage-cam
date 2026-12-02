@@ -33,6 +33,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -57,29 +60,30 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AspectRatio
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.BurstMode
-import androidx.compose.material.icons.rounded.CameraAlt
-import androidx.compose.material.icons.rounded.Cameraswitch
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Exposure
-import androidx.compose.material.icons.rounded.FlashAuto
-import androidx.compose.material.icons.rounded.FlashOff
-import androidx.compose.material.icons.rounded.FlashOn
-import androidx.compose.material.icons.rounded.GridOn
-import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.TimerOff
-import androidx.compose.material.icons.rounded.Today
-import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material.icons.rounded.WbAuto
-import androidx.compose.material.icons.rounded.WbCloudy
-import androidx.compose.material.icons.rounded.WbIncandescent
-import androidx.compose.material.icons.rounded.WbIridescent
-import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BurstMode
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Cameraswitch
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Exposure
+import androidx.compose.material.icons.outlined.FlashAuto
+import androidx.compose.material.icons.outlined.FlashOff
+import androidx.compose.material.icons.outlined.FlashOn
+import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.TimerOff
+import androidx.compose.material.icons.outlined.Today
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WbAuto
+import androidx.compose.material.icons.outlined.WbCloudy
+import androidx.compose.material.icons.outlined.WbIncandescent
+import androidx.compose.material.icons.outlined.WbIridescent
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -138,7 +142,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val ViewfinderCorner = 30.dp
+private val ViewfinderCorner = 24.dp
 private enum class Drawer { NONE, EV, INTENSITY }
 
 @Composable
@@ -241,7 +245,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     // Don't let a burst queue up more full-size frames than memory comfortably holds.
                     while (pendingSaves >= 2) delay(40)
                     sound.play(MediaActionSound.SHUTTER_CLICK)
-                    launch { blink.snapTo(0.85f); blink.animateTo(0f, tween(320)) }
+                    // shutter dim: hold 80 ms, then lift
+                    launch { blink.snapTo(0.6f); delay(80); blink.animateTo(0f, tween(160)) }
                     pendingSaves++
                     val ok = cam.captureAwait(
                         onSaved = { lastShot = it; pendingSaves-- },
@@ -299,21 +304,21 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         }
     }
 
-    // Ambient light behind the glass, tinted by the current look.
+    // A faint warm light behind the glass, tinted by the current look.
     val ambient by animateColorAsState(PresetSwatch.ambient(preset), tween(600), label = "ambient")
+    val haptic = rememberHaptic()
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(Ink)
-            .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.22f), Color.Transparent), radius = 1300f, center = Offset(200f, -200f)))
-            .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.16f), Color.Transparent), radius = 1500f, center = Offset(1100f, 3000f))),
+            .background(CanvasColor)
+            .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.10f), Color.Transparent), radius = 1400f, center = Offset(540f, 1000f))),
     ) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
 
-            // ── top bar ───────────────────────────────────────────────
+            // ── top utility bar ───────────────────────────────────────
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 GlassGroup {
@@ -322,49 +327,46 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         contentDescription = "Flash",
                         active = s.flash != ImageCapture.FLASH_MODE_OFF,
                     ) {
+                        haptic(false)
                         val next = nextFlash(s.flash)
                         store.update { it.copy(flash = next) }
                         showHint(flashLabel(next, front))
                     }
                     GroupIconButton(
-                        icon = if (s.timer > 0) Icons.Rounded.Timer else Icons.Rounded.TimerOff,
+                        icon = if (s.timer > 0) Icons.Outlined.Timer else Icons.Outlined.TimerOff,
                         contentDescription = "Hẹn giờ",
                         active = s.timer > 0,
                         badge = if (s.timer > 0) "${s.timer}" else null,
                     ) {
+                        haptic(false)
                         val next = when (s.timer) { 0 -> 3; 3 -> 10; else -> 0 }
                         store.update { it.copy(timer = next) }
                         showHint(if (next == 0) "Hẹn giờ: tắt" else "Hẹn giờ ${next}s")
                     }
-                    GroupIconButton(
-                        icon = Icons.Rounded.BurstMode,
-                        contentDescription = "Chụp liên tiếp",
-                        active = s.burst > 1,
-                        badge = if (s.burst > 1) "${s.burst}" else null,
-                    ) {
-                        val next = when (s.burst) { 1 -> 3; 3 -> 5; else -> 1 }
-                        store.update { it.copy(burst = next) }
-                        showHint(if (next == 1) "Chụp đơn" else "Chụp liên tiếp ×$next")
+                    GroupIconButton(Icons.Outlined.GridOn, "Lưới bố cục", active = s.grid) {
+                        haptic(false)
+                        store.update { it.copy(grid = !it.grid) }
+                        showHint(if (!s.grid) "Lưới: bật" else "Lưới: tắt")
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 GlassGroup {
-                    GroupIconButton(Icons.Rounded.PhotoLibrary, "Áp màu cho ảnh có sẵn") {
+                    GroupIconButton(Icons.Outlined.PhotoLibrary, "Áp màu cho ảnh có sẵn") {
                         pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                     val update by AppUpdater.state.collectAsStateWithLifecycle()
                     Box {
-                        GroupIconButton(Icons.Rounded.Settings, "Cài đặt") { showSettings = true }
+                        GroupIconButton(Icons.Outlined.Settings, "Cài đặt") { showSettings = true }
                         if (update is AppUpdater.State.Available) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(7.dp).size(8.dp).clip(CircleShape).background(Amber))
+                            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).clip(CircleShape).background(Accent))
                         }
                     }
                 }
             }
 
-            // ── viewfinder ────────────────────────────────────────────
+            // ── live viewfinder ───────────────────────────────────────
             Box(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -378,7 +380,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             factory = { ctx ->
                                 GlViewfinder(ctx).also { v ->
                                     v.cornerRadiusPx = ViewfinderCorner.value * ctx.resources.displayMetrics.density
-                                    v.outsideColor = floatArrayOf(Ink.red, Ink.green, Ink.blue)
+                                    v.outsideColor = floatArrayOf(CanvasColor.red, CanvasColor.green, CanvasColor.blue)
                                     v.onError = { msg ->
                                         message = msg
                                         store.update { it.copy(viewfinder = ViewfinderMode.LCD) }
@@ -400,18 +402,10 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     if (s.grid) GridOverlay()
                     FocusIndicator()
 
-                    // glass rim around the picture
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .border(
-                                1.dp,
-                                Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))),
-                                RoundedCornerShape(ViewfinderCorner),
-                            ),
-                    )
+                    // thin rim that separates the picture from the canvas
+                    Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
 
-                    // status, top-left
+                    // spec badge, top-left
                     Row(
                         Modifier.align(Alignment.TopStart).padding(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -419,47 +413,43 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     ) {
                         Text(
                             "${s.resolution.label} · ${s.ratio.label}",
-                            style = Lcd,
-                            modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 9.dp, vertical = 4.dp),
+                            style = Spec.copy(fontSize = 11.sp),
+                            modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                         AnimatedVisibility(pendingSaves > 0, enter = fadeIn(), exit = fadeOut()) {
                             Text(
-                                "● LƯU" + if (pendingSaves > 1) " $pendingSaves" else "",
-                                style = Lcd.copy(color = Amber),
-                                modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 9.dp, vertical = 4.dp),
+                                "● Đang lưu" + if (pendingSaves > 1) " $pendingSaves" else "",
+                                style = Spec.copy(fontSize = 11.sp, color = Accent),
+                                modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 10.dp, vertical = 4.dp),
                             )
                         }
                     }
 
-                    ZoomCapsule(cam, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+                    ZoomCapsule(cam, haptic, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
 
                     // short feedback after toggling a control
                     // (fully qualified: the outer Column's scope would otherwise be picked)
                     androidx.compose.animation.AnimatedVisibility(
                         visible = hint != null,
-                        enter = fadeIn() + slideInVertically { -it / 2 },
-                        exit = fadeOut(),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 52.dp),
+                        enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { -it / 2 },
+                        exit = fadeOut(uiTween()),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
                     ) {
                         Text(
                             hint ?: "",
-                            style = UiLabel.copy(color = Color.White),
+                            style = UiLabel,
                             modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
 
                     if (countdown > 0) {
-                        Text(
-                            "$countdown",
-                            style = Lcd.copy(fontSize = 110.sp, color = Amber, fontWeight = FontWeight.Black),
-                            modifier = Modifier.align(Alignment.Center),
-                        )
+                        Text("$countdown", style = LcdBig, modifier = Modifier.align(Alignment.Center))
                     }
                     PresetNameFlash(preset.name, Modifier.align(Alignment.Center))
                     (importing ?: message)?.let {
                         Text(
                             it,
-                            style = UiLabel.copy(color = Color.White),
+                            style = UiLabel,
                             modifier = Modifier
                                 .align(Alignment.Center)
                                 .padding(28.dp)
@@ -467,29 +457,41 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
-                    // shutter blink, read in the draw phase only
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.White))
+                    // shutter dim, read in the draw phase only
+                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
                 }
 
                 UpdateBanner(Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
             }
 
-            // ── slider drawer ─────────────────────────────────────────
+            // ── control dock ──────────────────────────────────────────
+            Spacer(Modifier.height(6.dp))
+            PresetPicker(
+                presets = allPresets,
+                selectedId = preset.id,
+                onSelect = { p ->
+                    if (p.id != preset.id) haptic(false)
+                    store.update { it.copy(presetId = p.id) }
+                },
+                onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
+            )
+
+            // slider for EV / look strength, right above the tools
             AnimatedVisibility(
                 visible = drawer != Drawer.NONE,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut(),
+                enter = expandVertically(uiTween()) + fadeIn(uiTween()),
+                exit = shrinkVertically(uiTween()) + fadeOut(uiTween()),
             ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                         .glass(RoundedCornerShape(50), GlassTone.DARK)
                         .padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (drawer == Drawer.EV) {
-                        Text("EV", style = UiCaption.copy(color = SilverDark))
+                        Text("EV", style = UiCaption)
                         Slider(
                             value = s.ev,
                             onValueChange = { v -> store.update { it.copy(ev = (v * 3).roundToInt() / 3f) } },
@@ -498,9 +500,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             colors = sliderColors(),
                             modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                         )
-                        Text(evLabel(s.ev), style = UiLabel.copy(color = Amber), modifier = Modifier.width(36.dp))
+                        Text(evLabel(s.ev), style = Spec.copy(color = Accent), modifier = Modifier.width(38.dp))
                     } else {
-                        Text("Màu", style = UiCaption.copy(color = SilverDark))
+                        Text("Màu", style = UiCaption)
                         Slider(
                             value = look.intensity,
                             onValueChange = { v ->
@@ -510,52 +512,61 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             colors = sliderColors(),
                             modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                         )
-                        Text("${(look.intensity * 100).roundToInt()}%", style = UiLabel.copy(color = Amber), modifier = Modifier.width(36.dp))
+                        Text("${(look.intensity * 100).roundToInt()}%", style = Spec.copy(color = Accent), modifier = Modifier.width(38.dp))
                     }
                 }
             }
 
-            // ── tool dock ─────────────────────────────────────────────
+            // quick tools: icons, with a short value only where it carries information
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .glass(RoundedCornerShape(50), GlassTone.DARK)
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                DockItem(Icons.Rounded.Exposure, evLabel(s.ev), active = drawer == Drawer.EV || abs(s.ev) > 0.01f) {
+                ToolPill(
+                    Icons.Outlined.Exposure, "Bù sáng", value = evLabel(s.ev),
+                    active = abs(s.ev) > 0.01f, open = drawer == Drawer.EV,
+                ) {
+                    haptic(false)
                     drawer = if (drawer == Drawer.EV) Drawer.NONE else Drawer.EV
                 }
-                DockItem(Icons.Rounded.Tune, "${(look.intensity * 100).roundToInt()}%", active = drawer == Drawer.INTENSITY) {
+                ToolPill(
+                    Icons.Outlined.Tune, "Độ đậm màu", value = "${(look.intensity * 100).roundToInt()}%",
+                    active = look.intensity < 0.99f, open = drawer == Drawer.INTENSITY,
+                ) {
+                    haptic(false)
                     drawer = if (drawer == Drawer.INTENSITY) Drawer.NONE else Drawer.INTENSITY
                 }
-                DockItem(wbIcon(s.wb), wbShort(s.wb), active = s.wb != WhiteBalance.AUTO) {
-                    val next = WhiteBalance.entries[(s.wb.ordinal + 1) % WhiteBalance.entries.size]
-                    store.update { it.copy(wb = next) }
-                    showHint("Cân bằng trắng: ${if (next == WhiteBalance.AUTO) "Tự động" else next.label}")
-                }
-                DockItem(Icons.Rounded.AspectRatio, s.ratio.label, active = s.ratio != AspectRatio.R4_3) {
+                ToolPill(Icons.Outlined.AspectRatio, "Tỉ lệ khung", value = s.ratio.label) {
+                    haptic(false)
                     val next = AspectRatio.entries[(s.ratio.ordinal + 1) % AspectRatio.entries.size]
                     store.update { it.copy(ratio = next) }
                     showHint("Tỉ lệ ${next.label}")
                 }
-                DockItem(Icons.Rounded.Today, "Ngày", active = s.dateOn) {
-                    store.update { it.copy(dateOn = !it.dateOn) }
-                    showHint(if (!s.dateOn) "In ngày lên ảnh" else "Tắt in ngày")
+                ToolPill(wbIcon(s.wb), "Cân bằng trắng", active = s.wb != WhiteBalance.AUTO) {
+                    haptic(false)
+                    val next = WhiteBalance.entries[(s.wb.ordinal + 1) % WhiteBalance.entries.size]
+                    store.update { it.copy(wb = next) }
+                    showHint("Cân bằng trắng: ${if (next == WhiteBalance.AUTO) "tự động" else next.label}")
                 }
-                DockItem(Icons.Rounded.GridOn, "Lưới", active = s.grid) {
-                    store.update { it.copy(grid = !it.grid) }
+                ToolPill(Icons.Outlined.CalendarToday, "In ngày", active = s.dateOn) {
+                    haptic(false)
+                    store.update { it.copy(dateOn = !it.dateOn) }
+                    showHint(if (!s.dateOn) "In ngày: bật" else "In ngày: tắt")
+                }
+                ToolPill(
+                    Icons.Outlined.BurstMode, "Chụp liên tiếp", active = s.burst > 1,
+                    badge = if (s.burst > 1) "×${s.burst}" else null,
+                ) {
+                    haptic(false)
+                    val next = when (s.burst) { 1 -> 3; 3 -> 5; else -> 1 }
+                    store.update { it.copy(burst = next) }
+                    showHint(if (next == 1) "Chụp đơn" else "Chụp liên tiếp ×$next")
                 }
             }
-
-            // ── look picker ───────────────────────────────────────────
-            PresetPicker(
-                presets = allPresets,
-                selectedId = preset.id,
-                onSelect = { p -> store.update { it.copy(presetId = p.id) } },
-                onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
-            )
 
             // ── shutter row ───────────────────────────────────────────
             Row(
@@ -568,11 +579,13 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 Spacer(Modifier.weight(1f))
                 val turn by animateFloatAsState(flipTurns * 180f, tween(380), label = "flip")
                 GlassIconButton(
-                    Icons.Rounded.Cameraswitch,
+                    Icons.Outlined.Cameraswitch,
                     "Đổi camera",
-                    size = 56.dp,
+                    size = 48.dp,
+                    tone = GlassTone.DARK,
                     modifier = Modifier.rotate(turn),
                 ) {
+                    haptic(false)
                     flipTurns++
                     lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
                     else CameraSelector.LENS_FACING_BACK
@@ -676,57 +689,46 @@ private fun PresetNameFlash(name: String, modifier: Modifier) {
     ) {
         Text(
             shown ?: name,
-            style = UiLabel.copy(fontSize = 30.sp, fontWeight = FontWeight.Black, letterSpacing = 4.sp, color = Color.White, shadow = Lcd.shadow),
+            style = UiLabel.copy(fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 5.sp, color = TextPrimary, shadow = Lcd.shadow),
         )
     }
 }
 
 @Composable
-private fun ZoomCapsule(cam: VintageCamera, modifier: Modifier) {
+private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier: Modifier) {
     val zoom by cam.zoom.collectAsStateWithLifecycle()
     val stops = listOf(1f, 2f, 4f).filter { it <= zoom.max + 0.01f }
     if (stops.size < 2) return
     Row(
         modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         stops.forEach { z ->
             val next = stops.firstOrNull { it > z } ?: Float.MAX_VALUE
             val selected = zoom.ratio >= z - 0.05f && zoom.ratio < next - 0.05f
-            val bg by animateColorAsState(if (selected) Color.White.copy(alpha = 0.2f) else Color.Transparent, label = "zbg")
+            val bg by animateColorAsState(if (selected) Accent else Color.Transparent, uiTween(), label = "zbg")
+            val fg by animateColorAsState(if (selected) OnAccent else TextPrimary, uiTween(), label = "zfg")
             Box(
                 Modifier
-                    .size(if (selected) 38.dp else 32.dp)
-                    .align(Alignment.CenterVertically)
-                    .clip(CircleShape)
+                    .height(32.dp)
+                    .widthIn(min = 32.dp)
+                    .clip(RoundedCornerShape(50))
                     .background(bg)
-                    .clickable { cam.setZoom(z) },
+                    .clickable {
+                        if (!selected) haptic(false)
+                        cam.setZoom(z)
+                    }
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     if (selected && abs(zoom.ratio - z) > 0.05f) String.format(Locale.US, "%.1f×", zoom.ratio)
                     else if (selected) "${z.toInt()}×" else "${z.toInt()}",
-                    style = UiLabel.copy(fontSize = if (selected) 12.sp else 11.sp, fontWeight = FontWeight.Bold, color = if (selected) Amber else Color.White),
+                    style = Spec.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg),
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun DockItem(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    val tint by animateColorAsState(if (active) Amber else Color.White, label = "dock")
-    Column(
-        Modifier
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp)
-            .width(44.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(label, style = UiCaption.copy(color = tint.copy(alpha = if (active) 1f else 0.75f)), maxLines = 1)
     }
 }
 
@@ -747,34 +749,32 @@ private fun PresetPicker(
     LazyRow(
         state = listState,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        contentPadding = PaddingValues(horizontal = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         itemsIndexed(presets, key = { _, p -> p.id }) { _, p ->
             val selected = p.id == selectedId
             val swatch = remember(p) { PresetSwatch.of(p) }
-            val fg by animateColorAsState(if (selected) OnLight else Color.White.copy(alpha = 0.8f), label = "pfg")
+            val fg by animateColorAsState(if (selected) OnAccent else TextSecondary, uiTween(), label = "pfg")
             Row(
                 Modifier
-                    .clip(RoundedCornerShape(50))
-                    .then(
-                        if (selected) Modifier.glass(RoundedCornerShape(50), GlassTone.LIGHT)
-                        else Modifier.glass(RoundedCornerShape(50), GlassTone.CLEAR)
-                    )
+                    .height(38.dp)
+                    .glass(RoundedCornerShape(50), if (selected) GlassTone.SOLID else GlassTone.CLEAR)
                     .combinedClickable(onClick = { onSelect(p) }, onLongClick = { onLongPress(p) })
-                    .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(start = 6.dp, end = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     Modifier
-                        .size(22.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(Brush.sweepGradient(swatch + swatch.first()))
-                        .border(1.dp, Color.White.copy(alpha = 0.5f), CircleShape),
+                        .border(1.5.dp, if (selected) OnAccent.copy(alpha = 0.35f) else BorderSubtle, CircleShape),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (p.isUserLut) "◆ ${p.name}" else p.name,
+                    text = (if (p.isUserLut) "◆ ${p.name}" else p.name).uppercase(),
                     style = UiLabel.copy(
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
@@ -814,7 +814,7 @@ private fun UpdateBanner(modifier: Modifier) {
                 Box(
                     Modifier.size(34.dp).glass(CircleShape, GlassTone.ACCENT),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.SystemUpdate, null, tint = Amber, modifier = Modifier.size(18.dp)) }
+                ) { Icon(Icons.Outlined.SystemUpdate, null, tint = Amber, modifier = Modifier.size(18.dp)) }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     val s = state
@@ -852,7 +852,7 @@ private fun UpdateBanner(modifier: Modifier) {
                     Box(
                         Modifier.size(32.dp).clip(CircleShape).clickable { AppUpdater.dismiss(context) },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Rounded.Close, "Để sau", tint = SilverDark, modifier = Modifier.size(18.dp)) }
+                    ) { Icon(Icons.Outlined.Close, "Để sau", tint = SilverDark, modifier = Modifier.size(18.dp)) }
                 }
             }
             val s = state
@@ -893,10 +893,13 @@ private fun GridOverlay() {
 
 @Composable
 private fun Thumbnail(shot: VintageCamera.Shot?, onOpen: (VintageCamera.Shot) -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
     Box(
         Modifier
-            .size(56.dp)
-            .glass(RoundedCornerShape(18.dp), GlassTone.CLEAR)
+            .size(52.dp)
+            .clip(shape)
+            .background(Surface)
+            .border(1.dp, BorderSubtle, shape)
             .clickable(enabled = shot != null) { shot?.let(onOpen) },
         contentAlignment = Alignment.Center,
     ) {
@@ -904,11 +907,12 @@ private fun Thumbnail(shot: VintageCamera.Shot?, onOpen: (VintageCamera.Shot) ->
             Image(
                 bitmap = shot.thumbnail.asImageBitmap(),
                 contentDescription = "Ảnh vừa chụp",
-                modifier = Modifier.fillMaxSize().padding(3.dp).clip(RoundedCornerShape(15.dp)),
+                modifier = Modifier.fillMaxSize().clip(shape),
                 contentScale = ContentScale.Crop,
             )
+            Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, shape))
         } else {
-            Icon(Icons.Rounded.PhotoLibrary, null, tint = Color.White.copy(alpha = 0.35f), modifier = Modifier.size(22.dp))
+            Icon(Icons.Outlined.PhotoLibrary, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -946,7 +950,7 @@ fun PermissionScreen(showSettings: Boolean, onRequest: () -> Unit, onOpenSetting
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.size(88.dp).glass(RoundedCornerShape(28.dp), GlassTone.CLEAR), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.CameraAlt, null, tint = Amber, modifier = Modifier.size(40.dp))
+                Icon(Icons.Outlined.CameraAlt, null, tint = Amber, modifier = Modifier.size(40.dp))
             }
             Spacer(Modifier.height(24.dp))
             Text("Vintage Cam", style = UiLabel.copy(fontSize = 30.sp, fontWeight = FontWeight.Black, color = Color.White))
@@ -956,7 +960,7 @@ fun PermissionScreen(showSettings: Boolean, onRequest: () -> Unit, onOpenSetting
                 style = UiLabel.copy(color = SilverDark, fontWeight = FontWeight.Normal, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
             )
             Spacer(Modifier.height(32.dp))
-            GlassButton("Cho phép camera", Modifier.fillMaxWidth(0.8f), icon = Icons.Rounded.AutoAwesome, onClick = onRequest)
+            GlassButton("Cho phép camera", Modifier.fillMaxWidth(0.8f), icon = Icons.Outlined.AutoAwesome, onClick = onRequest)
             if (showSettings) {
                 Spacer(Modifier.height(12.dp))
                 GlassButton("Mở cài đặt", Modifier.fillMaxWidth(0.8f), accent = false, onClick = onOpenSettings)
@@ -971,9 +975,9 @@ private fun setBrightness(activity: Activity?, value: Float) {
 }
 
 private fun flashIcon(mode: Int): ImageVector = when (mode) {
-    ImageCapture.FLASH_MODE_ON -> Icons.Rounded.FlashOn
-    ImageCapture.FLASH_MODE_AUTO -> Icons.Rounded.FlashAuto
-    else -> Icons.Rounded.FlashOff
+    ImageCapture.FLASH_MODE_ON -> Icons.Outlined.FlashOn
+    ImageCapture.FLASH_MODE_AUTO -> Icons.Outlined.FlashAuto
+    else -> Icons.Outlined.FlashOff
 }
 
 private fun flashLabel(mode: Int, front: Boolean): String = when (mode) {
@@ -983,11 +987,11 @@ private fun flashLabel(mode: Int, front: Boolean): String = when (mode) {
 }
 
 private fun wbIcon(wb: WhiteBalance): ImageVector = when (wb) {
-    WhiteBalance.AUTO -> Icons.Rounded.WbAuto
-    WhiteBalance.DAYLIGHT -> Icons.Rounded.WbSunny
-    WhiteBalance.CLOUDY -> Icons.Rounded.WbCloudy
-    WhiteBalance.TUNGSTEN -> Icons.Rounded.WbIncandescent
-    WhiteBalance.FLUORESCENT -> Icons.Rounded.WbIridescent
+    WhiteBalance.AUTO -> Icons.Outlined.WbAuto
+    WhiteBalance.DAYLIGHT -> Icons.Outlined.WbSunny
+    WhiteBalance.CLOUDY -> Icons.Outlined.WbCloudy
+    WhiteBalance.TUNGSTEN -> Icons.Outlined.WbIncandescent
+    WhiteBalance.FLUORESCENT -> Icons.Outlined.WbIridescent
 }
 
 private fun wbShort(wb: WhiteBalance): String = when (wb) {
