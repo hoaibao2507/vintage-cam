@@ -61,17 +61,17 @@ object PhotoDeveloper {
         return cropped
     }
 
-    fun develop(
-        context: Context,
+    /**
+     * Applies the look (and the date stamp) to [bitmap], which is consumed (recycled).
+     * Grain, softness and glow scale with the image size, so a small render looks like the photo.
+     */
+    fun render(
         bitmap: Bitmap,
         look: Look,
         stamp: Pair<String, StampColor>?,
-        jpegQuality: Int,
-        folder: String,
-        prefix: String = "VC",
         /** Curves from [ToneMatch.build] that bring the still in line with the preview. */
         tone: IntArray? = null,
-    ): VintageCamera.Shot {
+    ): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
         val px = IntArray(w * h)
@@ -83,7 +83,22 @@ object PhotoDeveloper {
         VintageEngine.process(px, w, h, look, seed = System.nanoTime().toInt(), parallel = true)
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }
 
-        val out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    fun develop(
+        context: Context,
+        bitmap: Bitmap,
+        look: Look,
+        stamp: Pair<String, StampColor>?,
+        jpegQuality: Int,
+        folder: String,
+        prefix: String = "VC",
+        tone: IntArray? = null,
+    ): VintageCamera.Shot {
+        val out = render(bitmap, look, stamp, tone)
+        val w = out.width
+        val h = out.height
         val uri = save(context, out, jpegQuality, folder, prefix)
         val ts = THUMB_SIZE.toFloat() / max(w, h)
         val thumb = Bitmap.createScaledBitmap(out, max(1, (w * ts).roundToInt()), max(1, (h * ts).roundToInt()), true)

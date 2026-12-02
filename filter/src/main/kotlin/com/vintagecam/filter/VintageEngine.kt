@@ -39,7 +39,7 @@ object VintageEngine {
         }
         forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, look) }
         val glowAmount = look.glowAmount()
-        val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold) else null
+        val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
         val fin = Finish(
             vignette = look.vignetteAmount(),
             bloom = glowAmount,
@@ -338,28 +338,32 @@ object VintageEngine {
             }
         }
 
-        fun build(px: IntArray, w: Int, h: Int, threshold: Float): Map {
+        /** [parallel] splits the downsampling (one read of every pixel) over all cores. */
+        fun build(px: IntArray, w: Int, h: Int, threshold: Float, parallel: Boolean = false): Map {
             val ds = max(1, min(w, h) / BLOOM_SMALL_SIDE)
             val sw = max(1, w / ds)
             val sh = max(1, h / ds)
             val data = FloatArray(sw * sh * 3)
             val norm = 1f / (ds * ds * 255f)
             val invRange = 1f / (1f - threshold)
-            for (sy in 0 until sh) {
-                for (sx in 0 until sw) {
-                    var ar = 0; var ag = 0; var ab = 0
-                    for (yy in sy * ds until sy * ds + ds) {
-                        val row = yy * w
-                        for (xx in sx * ds until sx * ds + ds) {
-                            val c = px[row + xx]
-                            ar += (c shr 16) and 0xff; ag += (c shr 8) and 0xff; ab += c and 0xff
+            // Each band of output rows reads its own input rows and writes its own data: no sharing.
+            forRows(sh, parallel) { sy0, sy1 ->
+                for (sy in sy0 until sy1) {
+                    for (sx in 0 until sw) {
+                        var ar = 0; var ag = 0; var ab = 0
+                        for (yy in sy * ds until sy * ds + ds) {
+                            val row = yy * w
+                            for (xx in sx * ds until sx * ds + ds) {
+                                val c = px[row + xx]
+                                ar += (c shr 16) and 0xff; ag += (c shr 8) and 0xff; ab += c and 0xff
+                            }
                         }
+                        val r = ar * norm; val g = ag * norm; val b = ab * norm
+                        val l = 0.299f * r + 0.587f * g + 0.114f * b
+                        val k = ((l - threshold) * invRange).coerceIn(0f, 1f)
+                        val o = (sy * sw + sx) * 3
+                        data[o] = r * k; data[o + 1] = g * k; data[o + 2] = b * k
                     }
-                    val r = ar * norm; val g = ag * norm; val b = ab * norm
-                    val l = 0.299f * r + 0.587f * g + 0.114f * b
-                    val k = ((l - threshold) * invRange).coerceIn(0f, 1f)
-                    val o = (sy * sw + sx) * 3
-                    data[o] = r * k; data[o + 1] = g * k; data[o + 2] = b * k
                 }
             }
             val radius = max(2, min(sw, sh) / 24)

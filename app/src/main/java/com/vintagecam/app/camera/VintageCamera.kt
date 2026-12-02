@@ -2,6 +2,8 @@ package com.vintagecam.app.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.util.Log
@@ -45,6 +47,8 @@ import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -107,7 +111,15 @@ class VintageCamera(private val context: Context) {
     val hasFlashUnit: Boolean get() = camera?.cameraInfo?.hasFlashUnit() == true
     val isFront: Boolean get() = lensFacing == CameraSelector.LENS_FACING_FRONT
 
-    fun bind(owner: LifecycleOwner, lens: Int, mode: ViewfinderMode, glView: GlViewfinder?, onError: (String) -> Unit) {
+    /** [captureLongSide] is the long side of the saved photo; the still stream is sized to match. */
+    fun bind(
+        owner: LifecycleOwner,
+        lens: Int,
+        mode: ViewfinderMode,
+        glView: GlViewfinder?,
+        captureLongSide: Int,
+        onError: (String) -> Unit,
+    ) {
         lensFacing = lens
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
@@ -150,11 +162,9 @@ class VintageCamera(private val context: Context) {
                     analysis = a
                     useCases += a
                 }
-                // At most ~12 MP: the 200 MP sensor of phones like the Redmi Note 13 Pro+
-                // would otherwise hand us a gigantic frame.
                 val c = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setResolutionSelector(resolution(Size(4000, 3000)))
+                    .setResolutionSelector(stillResolution(captureLongSide))
                     .setTargetRotation(targetRotation)
                     .build()
                 capture = c
@@ -191,6 +201,21 @@ class VintageCamera(private val context: Context) {
         .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
         .setResolutionStrategy(ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
         .build()
+
+    /**
+     * Stills only as big as the saved photo needs (at least that big): a 5 MP photo no longer
+     * waits for the camera to encode, and us to decode, a 12 MP JPEG. Never above ~12 MP: the
+     * 200 MP sensor of phones like the Redmi Note 13 Pro+ would otherwise hand us a gigantic frame.
+     */
+    private fun stillResolution(longSide: Int): ResolutionSelector {
+        val l = longSide.coerceIn(1280, 4000)
+        val rule = if (l >= 4000) ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+        else ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+        return ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy(Size(l, l * 3 / 4), rule))
+            .build()
+    }
 
     /** Rear: real flash. Front: the UI lights the screen instead (screen flash). */
     fun setFlash(mode: Int) {
@@ -372,48 +397,69 @@ class VintageCamera(private val context: Context) {
     }
 
     /**
-     * Takes one photo. [onCaptured] fires as soon as the sensor frame is in memory (the next
-     * burst shot may start); [onSaved] or [onFailure] fires exactly once when it is done.
+     * Takes one photo, in three steps so nothing waits on the slow part:
+     * 1. [onCaptured] as soon as the camera's JPEG is copied out (the shutter is free again);
+     * 2. [onPreview] with a small developed copy, ~0.1 s later, for the thumbnail and viewer;
+     * 3. [onSaved] (or [onFailure], exactly once) when the full-size photo is in the gallery.
      */
-    fun takePhoto(onCaptured: () -> Unit, onSaved: (Shot) -> Unit, onFailure: (String) -> Unit) {
+    fun takePhoto(
+        onCaptured: () -> Unit,
+        onPreview: (Bitmap) -> Unit,
+        onSaved: (Shot) -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
         val c = capture
         if (c == null) {
             onFailure("Camera chưa sẵn sàng")
             return
         }
         val look = look
-        val stamp = stamp
+        val stamp = stamp?.let { it.text() to it.color }
         val out = output
         val mirror = isFront
         // A real flash lights the still but not the preview frames: don't match tones then.
         val flashMayFire = !isFront && hasFlashUnit && flashMode != ImageCapture.FLASH_MODE_OFF
         c.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val prepared: Bitmap
+                val frame = try {
+                    Frame.grab(image)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "reading the capture failed", t)
+                    mainExecutor.execute { onFailure("Chụp thất bại: ${t.message}") }
+                    return
+                } finally {
+                    image.close()
+                }
+                mainExecutor.execute(onCaptured)
+
+                // Quick look: a subsampled decode is a fraction of the work of the full photo.
                 var tone: IntArray? = null
                 try {
-                    val rotation = image.imageInfo.rotationDegrees
-                    val bitmap = try { image.toBitmap() } finally { image.close() }
-                    mainExecutor.execute(onCaptured)
+                    val small = frame.decodePreview(PREVIEW_DECODE_SIDE)
                     val ref = refHist
                     if (!flashMayFire && ref != null && System.currentTimeMillis() - refTime < 1500) {
-                        tone = runCatching { ToneMatch.build(histogramOf(bitmap), ref) }
+                        // The whole frame, before cropping: the preview reference is uncropped too.
+                        tone = runCatching { ToneMatch.build(histogramOf(small), ref) }
                             .onFailure { Log.w(TAG, "tone match failed", it) }
                             .getOrNull()
                     }
-                    prepared = PhotoDeveloper.prepare(bitmap, rotation, mirror, out.longSide, out.ratio)
+                    val prepared = PhotoDeveloper.prepare(
+                        small, frame.rotation, mirror, min(PREVIEW_LONG_SIDE, out.longSide), out.ratio,
+                    )
+                    val preview = PhotoDeveloper.render(prepared, look, stamp, tone)
+                    mainExecutor.execute { onPreview(preview) }
                 } catch (t: Throwable) {
-                    Log.e(TAG, "prepare failed", t)
-                    mainExecutor.execute { onFailure("Chụp thất bại: ${t.message}") }
-                    return
+                    // Not fatal: the thumbnail then appears when the photo is saved.
+                    Log.w(TAG, "quick preview failed", t)
                 }
+
                 val toneCurves = tone
                 developExecutor.execute {
                     try {
+                        val full = frame.decodeFull(out.longSide)
+                        val prepared = PhotoDeveloper.prepare(full, frame.rotation, mirror, out.longSide, out.ratio)
                         val shot = PhotoDeveloper.develop(
-                            context, prepared, look,
-                            stamp?.let { it.text() to it.color }, out.jpegQuality, out.folder,
-                            tone = toneCurves,
+                            context, prepared, look, stamp, out.jpegQuality, out.folder, tone = toneCurves,
                         )
                         mainExecutor.execute { onSaved(shot) }
                     } catch (t: Throwable) {
@@ -431,10 +477,15 @@ class VintageCamera(private val context: Context) {
     }
 
     /** Suspends until the frame is captured; returns false if the capture failed. */
-    suspend fun captureAwait(onSaved: (Shot) -> Unit, onFailure: (String) -> Unit): Boolean =
+    suspend fun captureAwait(
+        onPreview: (Bitmap) -> Unit,
+        onSaved: (Shot) -> Unit,
+        onFailure: (String) -> Unit,
+    ): Boolean =
         suspendCancellableCoroutine { cont ->
             takePhoto(
                 onCaptured = { if (cont.isActive) cont.resume(true) },
+                onPreview = onPreview,
                 onSaved = onSaved,
                 onFailure = { msg ->
                     onFailure(msg)
@@ -442,6 +493,66 @@ class VintageCamera(private val context: Context) {
                 },
             )
         }
+
+    /**
+     * A captured still. The camera's JPEG bytes are copied out so the ImageProxy (and the
+     * camera's buffer) is released at once; decoding happens later, at the size each step needs.
+     */
+    private class Frame private constructor(
+        private val jpeg: ByteArray?,
+        /** Already-decoded frame, for the rare camera that doesn't deliver JPEG. */
+        private val decoded: Bitmap?,
+        val rotation: Int,
+    ) {
+        private val longSide: Int = if (jpeg != null) {
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
+            max(o.outWidth, o.outHeight)
+        } else {
+            max(decoded!!.width, decoded.height)
+        }
+
+        /** A new bitmap, subsampled while decoding, with a long side of at least [minLongSide]. */
+        fun decodePreview(minLongSide: Int): Bitmap {
+            if (jpeg != null) return decodeJpeg(minLongSide)
+            val src = decoded!!
+            val s = minLongSide.toFloat() / longSide
+            // Always a copy: the full-size step still needs the original.
+            return if (s >= 1f) src.copy(Bitmap.Config.ARGB_8888, true)
+            else Bitmap.createScaledBitmap(
+                src, max(1, (src.width * s).roundToInt()), max(1, (src.height * s).roundToInt()), true,
+            )
+        }
+
+        /** The photo-sized bitmap. Call once, last: the decoded fallback frame is handed over. */
+        fun decodeFull(minLongSide: Int): Bitmap = if (jpeg != null) decodeJpeg(minLongSide) else decoded!!
+
+        private fun decodeJpeg(minLongSide: Int): Bitmap {
+            val bytes = jpeg!!
+            // Power-of-two subsampling is done inside the JPEG decoder (DCT scaling): much faster.
+            var sample = 1
+            while (longSide / (sample * 2) >= minLongSide) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: error("JPEG decode failed")
+        }
+
+        companion object {
+            fun grab(image: ImageProxy): Frame {
+                val rotation = image.imageInfo.rotationDegrees
+                if (image.format == ImageFormat.JPEG) {
+                    val buf = image.planes[0].buffer
+                    buf.rewind()
+                    val bytes = ByteArray(buf.remaining())
+                    buf.get(bytes)
+                    return Frame(bytes, null, rotation)
+                }
+                return Frame(null, image.toBitmap(), rotation)
+            }
+        }
+    }
 
     fun shutdown() {
         analysis?.clearAnalyzer()
@@ -452,5 +563,9 @@ class VintageCamera(private val context: Context) {
 
     private companion object {
         const val TAG = "VintageCamera"
+        /** The quick preview is decoded with a long side of at least this… */
+        const val PREVIEW_DECODE_SIDE = 1024
+        /** …and developed at most this big: sharp on a phone screen, ~10× less work than 12 MP. */
+        const val PREVIEW_LONG_SIDE = 1440
     }
 }

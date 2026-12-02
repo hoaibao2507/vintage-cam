@@ -22,16 +22,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import com.vintagecam.app.camera.LutStore
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.SettingsStore
+import com.vintagecam.app.ui.Accent
 import com.vintagecam.app.ui.Body
 import com.vintagecam.app.ui.CameraScreen
-import com.vintagecam.app.ui.Orange
+import com.vintagecam.app.ui.OnAccent
 import com.vintagecam.app.ui.PermissionScreen
 import com.vintagecam.app.ui.Silver
+import com.vintagecam.app.ui.Surface as UiSurface
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class MainActivity : ComponentActivity() {
@@ -64,9 +65,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Orange,
-                    onPrimary = Color.Black,
-                    surface = Color(0xFF1C1C1E),
+                    primary = Accent,
+                    onPrimary = OnAccent,
+                    surface = UiSurface,
                     onSurface = Silver,
                     background = Body,
                 ),

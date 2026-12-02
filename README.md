@@ -44,14 +44,21 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - Chọn tối đa 20 ảnh từ Thư viện.
 - Ảnh được xử lý với tông màu hiện tại. Date stamp lấy ngày chụp gốc trong EXIF.
 
+**Xem ảnh ngay trong app**
+- Chụp xong, ảnh hiện ở ô thumbnail gần như ngay lập tức (bản xem trước nhỏ được áp màu trước), ảnh full lưu ở nền. Vòng xoay aqua quanh thumbnail nghĩa là ảnh vẫn đang được lưu.
+- Bấm thumbnail để mở trình xem ảnh: vuốt ngang giữa các ảnh đã chụp bằng app, chụm hai ngón hoặc nhấp đúp để phóng to, chạm một lần để ẩn/hiện nút.
+- Từ trình xem ảnh: **Chia sẻ**, **Mở trong Thư viện ảnh**, **Xóa** (có hỏi lại trước khi xóa).
+
 **Giao diện**
-- Phong cách "Fresh Analog" trên nền kính mờ (liquid glass):
-  - Nền màu than ấm, một màu nhấn cam san hô duy nhất cho trạng thái đang bật hoặc đang chọn, chữ trắng ngà.
+- Phong cách "Aqua Glass" trên nền kính lỏng dày (liquid glass):
+  - Nền graphite lạnh, một màu nhấn **Aqua Splash** duy nhất cho trạng thái đang bật hoặc đang chọn.
+  - Mỗi nút là một khối kính đặc: thân kính gần đục, ánh sáng hắt từ trên xuống, viền sáng hai lớp tạo độ dày, bóng đổ nhẹ bên dưới.
   - Icon nét mảnh, số hiển thị dạng tabular nên không bị nhảy khi giá trị đổi.
 - Bố cục ba tầng:
   - Thanh trên: Flash, Hẹn giờ, Lưới ở bên trái; Thư viện và Cài đặt ở bên phải.
   - Khung ngắm bo góc 24dp.
-  - Cụm điều khiển dưới: dải tông màu (có chấm màu xem trước), dải công cụ nhanh, rồi hàng nút chụp.
+  - Cụm điều khiển dưới: vòng chọn tông màu, dải công cụ nhanh, rồi hàng nút chụp.
+- Vòng chọn tông màu cuộn vô tận: tông đang chọn nằm chính giữa, to và cao nhất, phủ kính aqua; hai tông hai bên nhỏ hơn và thấp dần theo vòng cung. Vuốt qua là đổi tông ngay (có rung nhẹ mỗi nấc). Chạm tông bên cạnh để xoay tới nó, chạm tông ở giữa để mở thanh độ đậm màu.
 - Rung nhẹ khi bật/tắt, nút chụp lún xuống khi bấm, khung ngắm tối thoáng qua khi chụp.
 - Trang Cài đặt chia nhóm, dùng nút chọn dạng segmented và công tắc. Có thêm màu chữ ngày **Trắng ngà**.
 

@@ -1,9 +1,6 @@
 package com.vintagecam.app.ui
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.Context
-import android.content.Intent
 import android.media.MediaActionSound
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,7 +11,12 @@ import androidx.camera.core.ImageCapture
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,12 +27,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -39,7 +39,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -54,9 +53,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -97,17 +93,22 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -122,6 +123,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vintagecam.app.camera.Gallery
 import com.vintagecam.app.camera.GlViewfinder
 import com.vintagecam.app.camera.LutStore
 import com.vintagecam.app.camera.PhotoDeveloper
@@ -165,7 +167,11 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     var bindGen by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
     var pendingSaves by remember { mutableIntStateOf(0) }
-    var lastShot by remember { mutableStateOf<VintageCamera.Shot?>(null) }
+    /** The in-app film strip, newest first: shots still saving, then the app's saved photos. */
+    var photos by remember { mutableStateOf<List<Photo>>(emptyList()) }
+    val shotKeys = remember { longArrayOf(0L) }
+    var viewerOpen by remember { mutableStateOf(false) }
+    var viewerStart by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
     var hintGen by remember { mutableIntStateOf(0) }
@@ -184,7 +190,21 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         hintGen++
     }
 
+    suspend fun refreshPhotos() {
+        val stored = withContext(Dispatchers.IO) { Gallery.recent(context) }
+        photos = mergePhotos(photos, stored)
+    }
+
+    fun openViewer(index: Int) {
+        if (photos.isEmpty()) return
+        drawer = Drawer.NONE
+        viewerStart = index
+        viewerOpen = true
+        scope.launch { refreshPhotos() }
+    }
+
     LaunchedEffect(Unit) { luts.load() }
+    LaunchedEffect(Unit) { refreshPhotos() }
     LaunchedEffect(Unit) { AppUpdater.check(context, manual = false) }
     LaunchedEffect(look) { cam.look = look }
     LaunchedEffect(stamp) { cam.stamp = stamp }
@@ -194,10 +214,11 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(s.flash) { cam.setFlash(s.flash) }
     LaunchedEffect(s.ev) { cam.setEv(s.ev) }
     LaunchedEffect(s.wb) { cam.setWhiteBalance(s.wb) }
-    LaunchedEffect(lens, smooth, glView, bindGen) {
+    // The still stream is sized to the chosen resolution, so changing it rebinds the camera.
+    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution) {
         if (smooth && glView == null) return@LaunchedEffect
         val mode = if (smooth) ViewfinderMode.SMOOTH else ViewfinderMode.LCD
-        cam.bind(owner, lens, mode, if (smooth) glView else null) { message = it }
+        cam.bind(owner, lens, mode, if (smooth) glView else null, s.resolution.longSide) { message = it }
     }
     LaunchedEffect(message) { if (message != null) { delay(3000); message = null } }
     LaunchedEffect(hintGen) { if (hint != null) { delay(1400); hint = null } }
@@ -242,15 +263,29 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     delay(450)
                 }
                 for (i in 0 until cfg.burst) {
-                    // Don't let a burst queue up more full-size frames than memory comfortably holds.
-                    while (pendingSaves >= 2) delay(40)
+                    // Waiting shots only hold their JPEG; still, don't let a burst queue up too many.
+                    while (pendingSaves >= 4) delay(40)
                     sound.play(MediaActionSound.SHUTTER_CLICK)
                     // shutter dim: hold 80 ms, then lift
                     launch { blink.snapTo(0.6f); delay(80); blink.animateTo(0f, tween(160)) }
                     pendingSaves++
+                    val key = ++shotKeys[0]
                     val ok = cam.captureAwait(
-                        onSaved = { lastShot = it; pendingSaves-- },
-                        onFailure = { message = it; pendingSaves-- },
+                        // A small developed copy arrives first: show it right away.
+                        onPreview = { bmp -> photos = trimPreviews(listOf(Photo(key, null, bmp.asImageBitmap())) + photos) },
+                        onSaved = { shot ->
+                            pendingSaves--
+                            photos = if (photos.any { it.key == key }) {
+                                photos.map { if (it.key == key) it.copy(uri = shot.uri) else it }
+                            } else {
+                                trimPreviews(listOf(Photo(key, shot.uri, shot.thumbnail.asImageBitmap())) + photos)
+                            }
+                        },
+                        onFailure = { msg ->
+                            message = msg
+                            pendingSaves--
+                            photos = photos.filterNot { it.key == key && it.uri == null }
+                        },
                     )
                     if (!ok) break
                     if (i < cfg.burst - 1) delay(120)
@@ -265,7 +300,12 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             }
         }
     }
-    LaunchedEffect(Unit) { shutterKeys.collect { shoot() } }
+    LaunchedEffect(Unit) {
+        shutterKeys.collect {
+            viewerOpen = false
+            shoot()
+        }
+    }
 
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
@@ -279,9 +319,10 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             uris.forEachIndexed { i, uri ->
                 importing = "Đang xử lý ${i + 1}/${uris.size}"
                 try {
-                    lastShot = withContext(Dispatchers.Default) {
+                    val shot = withContext(Dispatchers.Default) {
                         PhotoDeveloper.importPhoto(context, uri, lookNow, stampNow, longSide, quality, saveTo.relativePath)
                     }
+                    photos = trimPreviews(listOf(Photo(++shotKeys[0], shot.uri, shot.thumbnail.asImageBitmap())) + photos)
                 } catch (t: Throwable) {
                     failed++
                 }
@@ -311,8 +352,25 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     Box(
         Modifier
             .fillMaxSize()
-            .background(CanvasColor)
-            .background(Brush.radialGradient(listOf(ambient.copy(alpha = 0.10f), Color.Transparent), radius = 1400f, center = Offset(540f, 1000f))),
+            .drawBehind {
+                drawRect(CanvasColor)
+                // the look's colour glowing behind the viewfinder…
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(ambient.copy(alpha = 0.12f), Color.Transparent),
+                        center = Offset(size.width / 2f, size.height * 0.4f),
+                        radius = size.maxDimension * 0.6f,
+                    )
+                )
+                // …and a pool of aqua light under the controls
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(Accent.copy(alpha = 0.09f), Color.Transparent),
+                        center = Offset(size.width / 2f, size.height * 1.02f),
+                        radius = size.width * 0.95f,
+                    )
+                )
+            },
     ) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
 
@@ -406,24 +464,15 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
 
                     // spec badge, top-left
-                    Row(
-                        Modifier.align(Alignment.TopStart).padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "${s.resolution.label} · ${s.ratio.label}",
-                            style = Spec.copy(fontSize = 11.sp),
-                            modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                        AnimatedVisibility(pendingSaves > 0, enter = fadeIn(), exit = fadeOut()) {
-                            Text(
-                                "● Đang lưu" + if (pendingSaves > 1) " $pendingSaves" else "",
-                                style = Spec.copy(fontSize = 11.sp, color = Accent),
-                                modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 10.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
+                    Text(
+                        "${s.resolution.label} · ${s.ratio.label}",
+                        style = Spec.copy(fontSize = 11.sp),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 4.dp)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
 
                     ZoomCapsule(cam, haptic, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
 
@@ -465,13 +514,15 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             }
 
             // ── control dock ──────────────────────────────────────────
-            Spacer(Modifier.height(6.dp))
-            PresetPicker(
+            Spacer(Modifier.height(2.dp))
+            PresetCarousel(
                 presets = allPresets,
                 selectedId = preset.id,
-                onSelect = { p ->
-                    if (p.id != preset.id) haptic(false)
-                    store.update { it.copy(presetId = p.id) }
+                onSelect = { p -> store.update { it.copy(presetId = p.id) } },
+                // tapping the look in the middle opens its strength slider
+                onTapSelected = {
+                    haptic(false)
+                    drawer = if (drawer == Drawer.INTENSITY) Drawer.NONE else Drawer.INTENSITY
                 },
                 onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
             )
@@ -486,7 +537,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .glass(RoundedCornerShape(50), GlassTone.DARK)
+                        .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 8.dp)
                         .padding(horizontal = 18.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -573,7 +624,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Thumbnail(lastShot) { shot -> openInGallery(context, shot) { message = it } }
+                Thumbnail(photos.firstOrNull(), saving = pendingSaves > 0) { openViewer(0) }
                 Spacer(Modifier.weight(1f))
                 ShutterButton(enabled = !busy && importing == null, countdown = countdown, onClick = shoot)
                 Spacer(Modifier.weight(1f))
@@ -581,9 +632,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 GlassIconButton(
                     Icons.Outlined.Cameraswitch,
                     "Đổi camera",
-                    size = 48.dp,
+                    size = 52.dp,
                     tone = GlassTone.DARK,
-                    modifier = Modifier.rotate(turn),
+                    iconRotation = turn,
                 ) {
                     haptic(false)
                     flipTurns++
@@ -595,6 +646,21 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
 
         // Front-camera "flash": the whole screen turns white for the shot.
         if (screenFlash) Box(Modifier.fillMaxSize().background(Color.White))
+
+        // The photos, viewed in the app; it grows out of the thumbnail in the bottom-left corner.
+        // (fully qualified, like above: keeps the call unscoped)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = viewerOpen && photos.isNotEmpty(),
+            enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.88f, transformOrigin = ThumbOrigin),
+            exit = fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 0.92f, transformOrigin = ThumbOrigin),
+        ) {
+            PhotoViewer(
+                photos = photos,
+                startIndex = viewerStart,
+                onClose = { viewerOpen = false },
+                onDeleted = { p -> photos = photos.filterNot { it.key == p.key } },
+            )
+        }
     }
 
     if (showSettings) {
@@ -700,88 +766,40 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
     val stops = listOf(1f, 2f, 4f).filter { it <= zoom.max + 0.01f }
     if (stops.size < 2) return
     Row(
-        modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
+        modifier.glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 6.dp).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         stops.forEach { z ->
             val next = stops.firstOrNull { it > z } ?: Float.MAX_VALUE
             val selected = zoom.ratio >= z - 0.05f && zoom.ratio < next - 0.05f
-            val bg by animateColorAsState(if (selected) Accent else Color.Transparent, uiTween(), label = "zbg")
+            val bead by animateFloatAsState(if (selected) 1f else 0f, uiTween(), label = "zbead")
             val fg by animateColorAsState(if (selected) OnAccent else TextPrimary, uiTween(), label = "zfg")
             Box(
                 Modifier
                     .height(32.dp)
                     .widthIn(min = 32.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(bg)
                     .clickable {
                         if (!selected) haptic(false)
                         cam.setZoom(z)
-                    }
-                    .padding(horizontal = 8.dp),
+                    },
                 contentAlignment = Alignment.Center,
             ) {
+                // the chosen step is an aqua glass bead
+                if (bead > 0.01f) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer { alpha = bead; scaleX = 0.8f + 0.2f * bead; scaleY = 0.8f + 0.2f * bead }
+                            .glass(RoundedCornerShape(50), GlassTone.SOLID),
+                    )
+                }
                 Text(
                     if (selected && abs(zoom.ratio - z) > 0.05f) String.format(Locale.US, "%.1f×", zoom.ratio)
                     else if (selected) "${z.toInt()}×" else "${z.toInt()}",
                     style = Spec.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun PresetPicker(
-    presets: List<Preset>,
-    selectedId: String,
-    onSelect: (Preset) -> Unit,
-    onLongPress: (Preset) -> Unit,
-) {
-    val listState = rememberLazyListState()
-    val selectedIndex = presets.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-    LaunchedEffect(selectedIndex, presets.size) {
-        // keep the selected look comfortably in view
-        listState.animateScrollToItem((selectedIndex - 1).coerceAtLeast(0))
-    }
-    LazyRow(
-        state = listState,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        itemsIndexed(presets, key = { _, p -> p.id }) { _, p ->
-            val selected = p.id == selectedId
-            val swatch = remember(p) { PresetSwatch.of(p) }
-            val fg by animateColorAsState(if (selected) OnAccent else TextSecondary, uiTween(), label = "pfg")
-            Row(
-                Modifier
-                    .height(38.dp)
-                    .glass(RoundedCornerShape(50), if (selected) GlassTone.SOLID else GlassTone.CLEAR)
-                    .combinedClickable(onClick = { onSelect(p) }, onLongClick = { onLongPress(p) })
-                    .padding(start = 6.dp, end = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Brush.sweepGradient(swatch + swatch.first()))
-                        .border(1.5.dp, if (selected) OnAccent.copy(alpha = 0.35f) else BorderSubtle, CircleShape),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = (if (p.isUserLut) "◆ ${p.name}" else p.name).uppercase(),
-                    style = UiLabel.copy(
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        letterSpacing = 1.sp,
-                        color = fg,
-                    ),
-                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
         }
@@ -807,7 +825,7 @@ private fun UpdateBanner(modifier: Modifier) {
             Modifier
                 .padding(horizontal = 12.dp)
                 .fillMaxWidth()
-                .glass(RoundedCornerShape(24.dp), GlassTone.DARK)
+                .glass(RoundedCornerShape(24.dp), GlassTone.DARK, elevation = 12.dp)
                 .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -891,29 +909,83 @@ private fun GridOverlay() {
     }
 }
 
+/** Where the photo viewer grows from: the thumbnail, bottom-left. */
+private val ThumbOrigin = TransformOrigin(0.14f, 0.93f)
+
+/**
+ * The newest photo in a glass frame; tap to view it in the app. It pops in as soon as the quick
+ * preview of a shot is ready, and an aqua ring turns while photos are still being saved.
+ */
 @Composable
-private fun Thumbnail(shot: VintageCamera.Shot?, onOpen: (VintageCamera.Shot) -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
-    Box(
-        Modifier
-            .size(52.dp)
-            .clip(shape)
-            .background(Surface)
-            .border(1.dp, BorderSubtle, shape)
-            .clickable(enabled = shot != null) { shot?.let(onOpen) },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (shot != null) {
-            Image(
-                bitmap = shot.thumbnail.asImageBitmap(),
-                contentDescription = "Ảnh vừa chụp",
-                modifier = Modifier.fillMaxSize().clip(shape),
-                contentScale = ContentScale.Crop,
-            )
-            Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, shape))
-        } else {
-            Icon(Icons.Outlined.PhotoLibrary, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val outer = RoundedCornerShape(17.dp)
+    val inner = RoundedCornerShape(13.dp)
+    val image by produceState<ImageBitmap?>(photo?.preview, photo?.key, photo?.uri, photo?.preview) {
+        value = photo?.preview
+        val uri = photo?.uri
+        if (value == null && uri != null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { Gallery.thumbnail(context, uri, 256).asImageBitmap() }.getOrNull()
+            }
         }
+    }
+    val pop = remember { Animatable(1f) }
+    LaunchedEffect(photo?.key) {
+        if (photo != null && photo.key > 0) {
+            pop.snapTo(0.6f)
+            pop.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 500f))
+        }
+    }
+    val interaction = remember { MutableInteractionSource() }
+    Box(contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(58.dp)
+                .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
+                .glass(outer, GlassTone.DARK, elevation = 8.dp)
+                .clickable(interactionSource = interaction, indication = null, enabled = photo != null, onClick = onOpen)
+                .padding(4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            val img = image
+            if (img != null) {
+                Image(
+                    bitmap = img,
+                    contentDescription = "Xem ảnh vừa chụp",
+                    modifier = Modifier.fillMaxSize().clip(inner),
+                    contentScale = ContentScale.Crop,
+                )
+                Box(Modifier.fillMaxSize().border(1.dp, Color.White.copy(alpha = 0.18f), inner))
+            } else {
+                Icon(Icons.Outlined.PhotoLibrary, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
+            }
+        }
+        if (saving) SavingRing(Modifier.size(66.dp))
+    }
+}
+
+/** A short aqua arc running around the thumbnail while photos are being saved. */
+@Composable
+private fun SavingRing(modifier: Modifier) {
+    val spin = rememberInfiniteTransition(label = "saving")
+    val angle by spin.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing)),
+        label = "savingAngle",
+    )
+    Canvas(modifier) {
+        val w = 2.dp.toPx()
+        drawArc(
+            brush = Brush.sweepGradient(listOf(Color.Transparent, Accent, AccentBright)),
+            startAngle = angle,
+            sweepAngle = 110f,
+            useCenter = false,
+            style = Stroke(w, cap = StrokeCap.Round),
+            topLeft = Offset(w / 2f, w / 2f),
+            size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+        )
     }
 }
 
@@ -1010,14 +1082,3 @@ private fun nextFlash(mode: Int) = when (mode) {
 
 private fun evLabel(ev: Float): String =
     if (abs(ev) < 0.01f) "±0" else String.format(Locale.US, "%+.1f", ev)
-
-private fun openInGallery(context: Context, shot: VintageCamera.Shot, onError: (String) -> Unit) {
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(shot.uri, "image/jpeg")
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-        context.startActivity(intent)
-    } catch (e: ActivityNotFoundException) {
-        onError("Không tìm thấy app xem ảnh")
-    }
-}

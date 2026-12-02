@@ -10,7 +10,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,14 +35,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -53,33 +58,39 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
 
-// ── colour tokens (UI spec v2.0 "Fresh Analog") ──────────────────────────
-/** bg.canvas — warm charcoal instead of pure black. */
-val CanvasColor = Color(0xFF121110)
-/** bg.surface — floating clusters and secondary bars. */
-val Surface = Color(0xFF1E1C1A)
-/** bg.surface.translucent — unselected pills. */
+// ── colour tokens (UI spec v3.0 "Aqua Glass") ────────────────────────────
+/** bg.canvas — deep cool graphite, so the aqua accent reads clean. */
+val CanvasColor = Color(0xFF0C0F10)
+/** bg.surface — dialogs and sheets. */
+val Surface = Color(0xFF171B1D)
+/** bg.surface.translucent */
 val SurfaceGlass = Color.White.copy(alpha = 0.08f)
 /** border.subtle */
 val BorderSubtle = Color.White.copy(alpha = 0.14f)
-/** accent.primary — the one colour for "on / selected". */
-val Accent = Color(0xFFFF7A2F)
-/** accent.secondary — warm highlight for the date stamp and special indicators. */
+/** accent.primary — Aqua Splash (Pantone 14-4812): the one colour for "on / selected". */
+val Accent = Color(0xFF85CED1)
+/** Lighter and deeper steps of the accent, for the gradients of filled glass. */
+val AccentBright = Color(0xFFBDEDEF)
+val AccentDeep = Color(0xFF4AA3A8)
+/** accent.secondary — warm highlight for special indicators. */
 val AccentWarm = Color(0xFFFFD166)
-/** text.primary — warm ivory. */
-val TextPrimary = Color(0xFFFAF7F2)
+/** text.primary — cool white. */
+val TextPrimary = Color(0xFFF2F8F8)
 /** text.secondary */
-val TextSecondary = Color(0xFFA8A29E)
-/** text.on.accent */
-val OnAccent = Color(0xFF121110)
+val TextSecondary = Color(0xFF98A4A6)
+/** text.on.accent — deep teal, readable on Aqua Splash. */
+val OnAccent = Color(0xFF05282A)
+/** Destructive actions (delete). */
+val Danger = Color(0xFFFF7B7B)
 
 // Names used across the app.
 val Ink = CanvasColor
 val Body = CanvasColor
 val Amber = Accent
 val Orange = Accent
-val AmberDeep = Color(0xFFF2631A)
+val AmberDeep = AccentDeep
 val Silver = TextPrimary
 val SilverDark = TextSecondary
 val Panel = Surface
@@ -127,61 +138,143 @@ val LcdBig = TextStyle(
     shadow = Shadow(Color.Black.copy(alpha = 0.5f), Offset(0f, 2f), 10f),
 )
 
-// ── glass surfaces ───────────────────────────────────────────────────────
+// ── liquid glass ─────────────────────────────────────────────────────────
 /**
  * How a glass surface is tinted.
- * CLEAR: translucent pill · DARK: floating charcoal cluster · ACCENT: accent-tinted glass ·
- * SOLID: filled accent (selected) · LIGHT: ivory (selected segment).
+ * CLEAR: frosted pill · DARK: floating graphite cluster · ACCENT: aqua-tinted glass ·
+ * SOLID: filled aqua (selected) · LIGHT: white (selected segment).
  */
 enum class GlassTone { CLEAR, DARK, ACCENT, SOLID, LIGHT }
 
-private val ClearFill = Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.10f), Color.White.copy(alpha = 0.06f)))
-private val DarkFill = Brush.verticalGradient(listOf(Color(0xE6252320), Color(0xE01B1917)))
-private val AccentFill = Brush.verticalGradient(listOf(Accent.copy(alpha = 0.22f), Accent.copy(alpha = 0.12f)))
-private val SolidFill = Brush.verticalGradient(listOf(Color(0xFFFF8C4A), Accent))
-private val LightFill = Brush.verticalGradient(listOf(TextPrimary, Color(0xFFEDE8E0)))
-private val Rim = Brush.linearGradient(
-    0f to Color.White.copy(alpha = 0.26f),
-    0.45f to Color.White.copy(alpha = 0.08f),
-    1f to Color.White.copy(alpha = 0.16f),
+/** One recipe of thick glass: body fill, light falling through it, and the lit edges. */
+private class GlassStyle(
+    /** Painted bottom to top; later brushes tint the earlier ones. */
+    val fill: List<Brush>,
+    /** White highlight across the upper half (light entering the glass). */
+    val sheen: Float,
+    /** Darkening toward the bottom edge (the glass's own thickness). */
+    val shade: Float,
+    /** Soft light gathering inside the bottom edge, like a lens. */
+    val caustic: Float,
+    /** Specular rim: bright on top, a second, softer catch on the bottom edge. */
+    val rimTop: Color,
+    val rimBottom: Color,
+    val shadow: Color,
 )
 
+private val DarkBody = Brush.verticalGradient(listOf(Color(0xF22C3235), Color(0xF5151A1C)))
+
+private val DarkGlass = GlassStyle(
+    fill = listOf(DarkBody),
+    sheen = 0.13f, shade = 0.30f, caustic = 0.07f,
+    rimTop = Color.White.copy(alpha = 0.48f), rimBottom = Color.White.copy(alpha = 0.16f),
+    shadow = Color.Black,
+)
+private val ClearGlass = GlassStyle(
+    fill = listOf(Brush.verticalGradient(listOf(Color(0xE83B4447), Color(0xEB1F2527)))),
+    sheen = 0.17f, shade = 0.26f, caustic = 0.09f,
+    rimTop = Color.White.copy(alpha = 0.55f), rimBottom = Color.White.copy(alpha = 0.18f),
+    shadow = Color.Black,
+)
+private val AccentGlass = GlassStyle(
+    fill = listOf(DarkBody, Brush.verticalGradient(listOf(Accent.copy(alpha = 0.36f), Accent.copy(alpha = 0.14f)))),
+    sheen = 0.15f, shade = 0.22f, caustic = 0.12f,
+    rimTop = AccentBright.copy(alpha = 0.92f), rimBottom = Accent.copy(alpha = 0.40f),
+    shadow = Color.Black,
+)
+private val SolidGlass = GlassStyle(
+    fill = listOf(Brush.verticalGradient(listOf(AccentBright, Accent, AccentDeep))),
+    sheen = 0.40f, shade = 0.16f, caustic = 0.26f,
+    rimTop = Color.White.copy(alpha = 0.90f), rimBottom = Color.White.copy(alpha = 0.40f),
+    shadow = AccentDeep,
+)
+private val LightGlass = GlassStyle(
+    fill = listOf(Brush.verticalGradient(listOf(Color.White, Color(0xFFD9E4E5)))),
+    sheen = 0f, shade = 0.06f, caustic = 0f,
+    rimTop = Color.White, rimBottom = Color.White.copy(alpha = 0.55f),
+    shadow = Color.Black,
+)
+
+private fun styleOf(tone: GlassTone) = when (tone) {
+    GlassTone.CLEAR -> ClearGlass
+    GlassTone.DARK -> DarkGlass
+    GlassTone.ACCENT -> AccentGlass
+    GlassTone.SOLID -> SolidGlass
+    GlassTone.LIGHT -> LightGlass
+}
+
 /**
- * Translucent "liquid glass" surface: tinted fill, a faint specular sheen on the upper half and
- * a thin rim that catches light at the top. No real-time blur, so it costs nothing per frame.
+ * Thick "liquid glass": a dense body, light falling in from the top, a lens-like glow inside the
+ * bottom edge and a double rim (a bright specular edge plus a faint inner bevel) that gives the
+ * material visible thickness. [elevation] lifts it off the page with a soft shadow.
+ * Drawn from cached brushes, so it costs nothing per frame.
  */
-fun Modifier.glass(shape: Shape = RoundedCornerShape(50), tone: GlassTone = GlassTone.CLEAR): Modifier = this
-    .clip(shape)
-    .background(
-        when (tone) {
-            GlassTone.CLEAR -> ClearFill
-            GlassTone.DARK -> DarkFill
-            GlassTone.ACCENT -> AccentFill
-            GlassTone.SOLID -> SolidFill
-            GlassTone.LIGHT -> LightFill
-        }
-    )
-    .drawWithContent {
-        drawContent()
-        if (tone != GlassTone.LIGHT) {
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (tone == GlassTone.SOLID) 0.16f else 0.06f),
-                    0.5f to Color.Transparent,
-                )
+fun Modifier.glass(
+    shape: Shape = RoundedCornerShape(50),
+    tone: GlassTone = GlassTone.CLEAR,
+    elevation: Dp = 0.dp,
+): Modifier {
+    val st = styleOf(tone)
+    val lifted = if (elevation > 0.dp) {
+        this.shadow(elevation, shape, clip = false, ambientColor = st.shadow, spotColor = st.shadow)
+    } else this
+    return lifted
+        .drawWithCache {
+            val w = size.width
+            val h = size.height
+            val rimW = 1.3.dp.toPx()
+            val bevelInset = rimW * 2.2f
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val rimOutline = shape.createOutline(Size(max(0f, w - rimW), max(0f, h - rimW)), layoutDirection, this)
+            val bevelSize = Size(w - 2 * bevelInset, h - 2 * bevelInset)
+            val bevelOutline = if (bevelSize.width > 0f && bevelSize.height > 0f) {
+                shape.createOutline(bevelSize, layoutDirection, this)
+            } else null
+
+            val sheen = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = st.sheen),
+                0.5f to Color.Transparent,
+                startY = 0f, endY = h,
             )
+            val shade = Brush.verticalGradient(
+                0.45f to Color.Transparent,
+                1f to Color.Black.copy(alpha = st.shade),
+                startY = 0f, endY = h,
+            )
+            val caustic = Brush.radialGradient(
+                listOf(Color.White.copy(alpha = st.caustic), Color.Transparent),
+                center = Offset(w / 2f, h * 1.08f),
+                radius = max(w * 0.55f, h * 0.9f),
+            )
+            // Mostly vertical, tilted a little so the top-left edge catches the most light.
+            val cx = w / 2f
+            val rim = Brush.linearGradient(
+                0f to st.rimTop,
+                0.38f to st.rimTop.copy(alpha = st.rimTop.alpha * 0.22f),
+                0.66f to st.rimBottom.copy(alpha = st.rimBottom.alpha * 0.25f),
+                1f to st.rimBottom,
+                start = Offset(cx - h * 0.3f, 0f),
+                end = Offset(cx + h * 0.3f, h),
+            )
+            val bevel = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = st.sheen * 0.9f),
+                0.4f to Color.Transparent,
+                startY = 0f, endY = h,
+            )
+            onDrawWithContent {
+                st.fill.forEach { drawOutline(outline, it) }
+                if (st.shade > 0f) drawOutline(outline, shade)
+                if (st.caustic > 0f) drawOutline(outline, caustic)
+                if (st.sheen > 0f) drawOutline(outline, sheen)
+                drawContent()
+                translate(rimW / 2f, rimW / 2f) { drawOutline(rimOutline, rim, style = Stroke(rimW)) }
+                if (bevelOutline != null && st.sheen > 0f) {
+                    translate(bevelInset, bevelInset) { drawOutline(bevelOutline, bevel, style = Stroke(rimW * 0.8f)) }
+                }
+            }
         }
-    }
-    .border(
-        1.dp,
-        when (tone) {
-            GlassTone.ACCENT -> Brush.linearGradient(listOf(Accent.copy(alpha = 0.7f), Accent.copy(alpha = 0.3f)))
-            GlassTone.SOLID -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.45f), Accent))
-            GlassTone.LIGHT -> Brush.linearGradient(listOf(Color.White, Color.White.copy(alpha = 0.6f)))
-            else -> Rim
-        },
-        shape,
-    )
+        .clip(shape)
+}
 
 // ── feedback ─────────────────────────────────────────────────────────────
 /** Light tick for toggles; [strong] for the shutter. Uses the view, so no permission needed. */
@@ -200,7 +293,7 @@ fun rememberHaptic(): (strong: Boolean) -> Unit {
 
 /** Springy press feedback shared by every glass control. */
 @Composable
-private fun pressScale(interaction: MutableInteractionSource, pressed: Float = 0.92f): Float {
+fun pressScale(interaction: MutableInteractionSource, pressed: Float = 0.92f): Float {
     val isPressed by interaction.collectIsPressedAsState()
     val s by animateFloatAsState(
         if (isPressed) pressed else 1f,
@@ -221,6 +314,9 @@ fun GlassIconButton(
     size: Dp = 44.dp,
     badge: String? = null,
     tone: GlassTone = GlassTone.DARK,
+    /** Turns only the icon, so the glass keeps its light from the top. */
+    iconRotation: Float = 0f,
+    enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
@@ -230,11 +326,18 @@ fun GlassIconButton(
         modifier
             .size(size)
             .scale(pressScale(interaction))
-            .glass(CircleShape, tone)
-            .combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onLongClick = onLongClick),
+            .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
+            .glass(CircleShape, tone, elevation = 8.dp)
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(size * 0.45f))
+        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(size * 0.45f).rotate(iconRotation))
         if (badge != null) {
             Text(
                 badge,
@@ -245,7 +348,10 @@ fun GlassIconButton(
     }
 }
 
-/** Bare icon button for use inside a [GlassGroup] capsule. Active = accent icon, no fill. */
+/**
+ * Icon button for use inside a [GlassGroup] capsule. When active, an aqua glass bead
+ * rises behind the icon.
+ */
 @Composable
 fun GroupIconButton(
     icon: ImageVector,
@@ -253,34 +359,49 @@ fun GroupIconButton(
     active: Boolean = false,
     badge: String? = null,
     size: Dp = 42.dp,
+    enabled: Boolean = true,
+    tint: Color? = null,
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val tint by animateColorAsState(if (active) Accent else TextPrimary, uiTween(), label = "tint")
+    val fg by animateColorAsState(tint ?: if (active) AccentBright else TextPrimary, uiTween(), label = "tint")
+    val bead by animateFloatAsState(if (active) 1f else 0f, uiTween(), label = "bead")
     Box(
         Modifier
             .size(size)
             .scale(pressScale(interaction, 0.86f))
+            .graphicsLayer { alpha = if (enabled) 1f else 0.35f }
             .clip(CircleShape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(21.dp))
+        if (bead > 0.01f) {
+            Box(
+                Modifier
+                    .padding(3.dp)
+                    .size(size - 6.dp)
+                    .graphicsLayer { alpha = bead; scaleX = 0.7f + 0.3f * bead; scaleY = 0.7f + 0.3f * bead }
+                    .glass(CircleShape, GlassTone.ACCENT),
+            )
+        }
+        Icon(icon, contentDescription, tint = fg, modifier = Modifier.size(21.dp))
         if (badge != null) {
             Text(
                 badge,
-                style = Spec.copy(fontSize = 8.sp, fontWeight = FontWeight.Black, color = tint),
-                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 5.dp, bottom = 5.dp),
+                style = Spec.copy(fontSize = 8.sp, fontWeight = FontWeight.Black, color = fg),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 6.dp),
             )
         }
     }
 }
 
-/** A charcoal glass capsule holding several [GroupIconButton]s. */
+/** A graphite glass capsule holding several [GroupIconButton]s. */
 @Composable
 fun GlassGroup(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     Row(
-        modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 4.dp, vertical = 3.dp),
+        modifier
+            .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 10.dp)
+            .padding(horizontal = 5.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -288,8 +409,8 @@ fun GlassGroup(modifier: Modifier = Modifier, content: @Composable RowScope.() -
 }
 
 /**
- * Compact tool pill: icon, plus a short value when there is one. Being on/open turns the
- * icon and value accent-coloured instead of filling the whole pill.
+ * Compact tool pill: icon, plus a short value when there is one. Being on turns the icon and
+ * value aqua; being open fills the pill with aqua-tinted glass.
  */
 @Composable
 fun ToolPill(
@@ -302,15 +423,15 @@ fun ToolPill(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val fg by animateColorAsState(if (active || open) Accent else TextPrimary, uiTween(), label = "tool")
+    val fg by animateColorAsState(if (active || open) AccentBright else TextPrimary, uiTween(), label = "tool")
     val shape = RoundedCornerShape(50)
     Row(
         Modifier
-            .height(38.dp)
+            .height(40.dp)
             .scale(pressScale(interaction, 0.9f))
-            .glass(shape, if (open) GlassTone.ACCENT else GlassTone.CLEAR)
+            .glass(shape, if (open) GlassTone.ACCENT else GlassTone.CLEAR, elevation = 6.dp)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = if (value != null) 12.dp else 9.dp),
+            .padding(horizontal = if (value != null) 13.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -336,7 +457,7 @@ fun GlassChip(
     Row(
         modifier
             .scale(pressScale(interaction, 0.95f))
-            .glass(RoundedCornerShape(50), if (active) GlassTone.SOLID else GlassTone.CLEAR)
+            .glass(RoundedCornerShape(50), if (active) GlassTone.SOLID else GlassTone.CLEAR, elevation = 4.dp)
             .combinedClickable(interactionSource = interaction, indication = null, onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -348,7 +469,7 @@ fun GlassChip(
     }
 }
 
-/** Call-to-action pill: filled accent, or translucent when [accent] is false. */
+/** Call-to-action pill: filled aqua glass, or frosted glass when [accent] is false. */
 @Composable
 fun GlassButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, accent: Boolean = true, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
@@ -356,7 +477,7 @@ fun GlassButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? 
     Row(
         modifier
             .scale(pressScale(interaction, 0.95f))
-            .glass(RoundedCornerShape(50), if (accent) GlassTone.SOLID else GlassTone.CLEAR)
+            .glass(RoundedCornerShape(50), if (accent) GlassTone.SOLID else GlassTone.CLEAR, elevation = 6.dp)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -378,7 +499,7 @@ fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** Segmented control on a translucent track; the selected segment is an ivory pill. */
+/** Segmented control on a graphite glass track; the selected segment is a white glass bead. */
 @Composable
 fun <T> SegmentedControl(
     options: List<T>,
@@ -391,25 +512,30 @@ fun <T> SegmentedControl(
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(50))
-            .background(SurfaceGlass)
-            .border(1.dp, BorderSubtle, RoundedCornerShape(50))
+            .glass(RoundedCornerShape(50), GlassTone.DARK)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEach { o ->
             val isSel = o == selected
-            val bg by animateColorAsState(if (isSel) TextPrimary else Color.Transparent, uiTween(), label = "seg")
+            val on by animateFloatAsState(if (isSel) 1f else 0f, uiTween(), label = "seg")
             val fg by animateColorAsState(if (isSel) OnAccent else TextSecondary, uiTween(), label = "segfg")
             Box(
                 Modifier
                     .weight(1f)
                     .height(34.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(bg)
                     .clickable { if (!isSel) { haptic(false); onSelect(o) } },
                 contentAlignment = Alignment.Center,
             ) {
+                if (on > 0.01f) {
+                    Box(
+                        Modifier
+                            .matchParentSize()
+                            .graphicsLayer { alpha = on }
+                            .glass(RoundedCornerShape(50), GlassTone.LIGHT),
+                    )
+                }
                 Text(
                     label(o),
                     style = UiLabel.copy(
@@ -447,8 +573,8 @@ fun SwitchRow(title: String, checked: Boolean, subtitle: String? = null, onChang
             checked = checked,
             onCheckedChange = toggle,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = TextPrimary,
-                checkedTrackColor = Accent,
+                checkedThumbColor = Color.White,
+                checkedTrackColor = AccentDeep,
                 checkedBorderColor = Color.Transparent,
                 uncheckedThumbColor = TextSecondary,
                 uncheckedTrackColor = SurfaceGlass,
@@ -459,8 +585,8 @@ fun SwitchRow(title: String, checked: Boolean, subtitle: String? = null, onChang
 }
 
 /**
- * Shutter: a thin ivory ring around a bright core, pressed down to 92 %. While busy the core
- * shrinks into an accent rounded square; during a self-timer it shows the seconds left.
+ * Shutter: a thick glass ring around a bright white core, pressed down to 92 %. While busy the
+ * core shrinks into an aqua rounded square; during a self-timer it shows the seconds left.
  */
 @Composable
 fun ShutterButton(enabled: Boolean, countdown: Int = 0, onClick: () -> Unit) {
@@ -468,29 +594,39 @@ fun ShutterButton(enabled: Boolean, countdown: Int = 0, onClick: () -> Unit) {
     val haptic = rememberHaptic()
     val scale = pressScale(interaction, 0.92f)
     val busy = !enabled
-    val core by animateColorAsState(if (busy) Accent else TextPrimary, uiTween(), label = "core")
+    val top by animateColorAsState(if (busy) AccentBright else Color.White, uiTween(), label = "coreTop")
+    val bottom by animateColorAsState(if (busy) AccentDeep else Color(0xFFD3DFE0), uiTween(), label = "coreBottom")
     val coreSize by animateDpAsState(if (busy) 36.dp else 62.dp, spring(stiffness = Spring.StiffnessMediumLow), label = "coreSize")
     val corner by animateDpAsState(if (busy) 11.dp else 31.dp, uiTween(), label = "corner")
     Box(
         Modifier
-            .size(76.dp)
+            .size(80.dp)
             .scale(scale)
-            .drawWithContent {
-                drawCircle(TextPrimary, radius = size.minDimension / 2f - 1.25.dp.toPx(), style = Stroke(2.5.dp.toPx()))
-                drawContent()
-            }
-            .clip(CircleShape)
+            .glass(CircleShape, GlassTone.CLEAR, elevation = 14.dp)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled) {
                 haptic(true)
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
+        val coreShape = RoundedCornerShape(corner)
         Box(
             Modifier
                 .size(coreSize)
-                .clip(RoundedCornerShape(corner))
-                .background(core),
+                .shadow(6.dp, coreShape, clip = false)
+                .clip(coreShape)
+                .background(Brush.verticalGradient(listOf(top, bottom)))
+                .drawWithCache {
+                    val sheen = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.55f),
+                        0.45f to Color.Transparent,
+                        startY = 0f, endY = size.height,
+                    )
+                    onDrawWithContent {
+                        drawRect(sheen)
+                        drawContent()
+                    }
+                },
             contentAlignment = Alignment.Center,
         ) {
             if (countdown > 0) {
