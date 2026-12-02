@@ -49,6 +49,7 @@ import com.vintagecam.app.settings.AppSettings
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.JpegQuality
 import com.vintagecam.app.settings.Resolution
+import com.vintagecam.app.settings.SaveLocation
 import com.vintagecam.app.settings.SettingsStore
 import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.update.AppUpdater
@@ -104,6 +105,13 @@ fun SettingsSheet(
 
             Header("Ảnh chụp")
             GlassCard {
+                Label("Lưu ảnh vào")
+                SegmentedControl(SaveLocation.entries, s.saveTo, { it.label }) { v -> store.update { it.copy(saveTo = v) } }
+                Hint(
+                    if (s.saveTo == SaveLocation.CAMERA) "Ảnh nằm cùng ảnh chụp bằng camera gốc (DCIM/Camera), hiện ngay trong Thư viện."
+                    else "Ảnh nằm trong album VintageCam riêng (DCIM/VintageCam)."
+                )
+                Gap()
                 Label("Độ phân giải")
                 SegmentedControl(Resolution.entries, s.resolution, { it.label }) { r -> store.update { it.copy(resolution = r) } }
                 Gap()
@@ -196,7 +204,7 @@ fun SettingsSheet(
             UpdateCard()
 
             Text(
-                "Ảnh lưu ở DCIM/VintageCam",
+                "Ảnh lưu ở ${s.saveTo.relativePath}",
                 style = hint(),
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )

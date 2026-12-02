@@ -184,8 +184,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(Unit) { AppUpdater.check(context, manual = false) }
     LaunchedEffect(look) { cam.look = look }
     LaunchedEffect(stamp) { cam.stamp = stamp }
-    LaunchedEffect(s.resolution, s.ratio, s.jpeg) {
-        cam.output = VintageCamera.Output(s.resolution.longSide, s.ratio, s.jpeg.value)
+    LaunchedEffect(s.resolution, s.ratio, s.jpeg, s.saveTo) {
+        cam.output = VintageCamera.Output(s.resolution.longSide, s.ratio, s.jpeg.value, s.saveTo.relativePath)
     }
     LaunchedEffect(s.flash) { cam.setFlash(s.flash) }
     LaunchedEffect(s.ev) { cam.setEv(s.ev) }
@@ -268,20 +268,21 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         val stampNow = stamp
         val longSide = s.resolution.longSide
         val quality = s.jpeg.value
+        val saveTo = s.saveTo
         scope.launch {
             var failed = 0
             uris.forEachIndexed { i, uri ->
                 importing = "Đang xử lý ${i + 1}/${uris.size}"
                 try {
                     lastShot = withContext(Dispatchers.Default) {
-                        PhotoDeveloper.importPhoto(context, uri, lookNow, stampNow, longSide, quality)
+                        PhotoDeveloper.importPhoto(context, uri, lookNow, stampNow, longSide, quality, saveTo.relativePath)
                     }
                 } catch (t: Throwable) {
                     failed++
                 }
             }
             importing = null
-            message = if (failed == 0) "Đã lưu ${uris.size} ảnh vào DCIM/VintageCam"
+            message = if (failed == 0) "Đã lưu ${uris.size} ảnh vào ${saveTo.label.lowercase()}"
             else "Xong, lỗi $failed/${uris.size} ảnh"
         }
     }

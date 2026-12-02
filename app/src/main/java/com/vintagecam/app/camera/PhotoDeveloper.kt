@@ -25,7 +25,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Turns a camera frame (or an imported picture) into a finished "digicam" JPEG in DCIM/VintageCam. */
+/** Turns a camera frame (or an imported picture) into a finished "digicam" JPEG in the phone gallery. */
 object PhotoDeveloper {
 
     private const val THUMB_SIZE = 240
@@ -66,6 +66,7 @@ object PhotoDeveloper {
         look: Look,
         stamp: Pair<String, StampColor>?,
         jpegQuality: Int,
+        folder: String,
         prefix: String = "VC",
     ): VintageCamera.Shot {
         val w = bitmap.width
@@ -78,7 +79,7 @@ object PhotoDeveloper {
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }
 
         val out = Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-        val uri = save(context, out, jpegQuality, prefix)
+        val uri = save(context, out, jpegQuality, folder, prefix)
         val ts = THUMB_SIZE.toFloat() / max(w, h)
         val thumb = Bitmap.createScaledBitmap(out, max(1, (w * ts).roundToInt()), max(1, (h * ts).roundToInt()), true)
         out.recycle()
@@ -93,6 +94,7 @@ object PhotoDeveloper {
         stamp: VintageCamera.Stamp?,
         longSide: Int,
         jpegQuality: Int,
+        folder: String,
     ): VintageCamera.Shot {
         val resolver = context.contentResolver
         // ImageDecoder applies the EXIF orientation for us.
@@ -111,7 +113,7 @@ object PhotoDeveloper {
             val taken = if (st.date == null) exifDate(context, uri) else null
             st.text(taken ?: LocalDate.now()) to st.color
         }
-        return develop(context, argb, look, stampPair, jpegQuality, prefix = "VC_EDIT")
+        return develop(context, argb, look, stampPair, jpegQuality, folder, prefix = "VC_EDIT")
     }
 
     private fun exifDate(context: Context, uri: Uri): LocalDate? = runCatching {
@@ -124,12 +126,13 @@ object PhotoDeveloper {
         }
     }.getOrNull()
 
-    private fun save(context: Context, bmp: Bitmap, quality: Int, prefix: String): Uri {
+    /** [folder] is a MediaStore relative path such as "DCIM/Camera". */
+    private fun save(context: Context, bmp: Bitmap, quality: Int, folder: String, prefix: String): Uri {
         val name = prefix + "_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_DCIM + "/VintageCam")
+            put(MediaStore.Images.Media.RELATIVE_PATH, folder)
             put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }

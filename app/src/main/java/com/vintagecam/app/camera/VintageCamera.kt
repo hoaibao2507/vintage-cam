@@ -28,6 +28,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.vintagecam.app.settings.AspectRatio
+import com.vintagecam.app.settings.SaveLocation
 import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.settings.WhiteBalance
 import com.vintagecam.filter.DateStamp
@@ -56,7 +57,8 @@ class VintageCamera(private val context: Context) {
 
     class Shot(val uri: Uri, val thumbnail: Bitmap)
     data class ZoomInfo(val ratio: Float = 1f, val min: Float = 1f, val max: Float = 1f)
-    data class Output(val longSide: Int, val ratio: AspectRatio, val jpegQuality: Int)
+    /** [folder] is the MediaStore relative path photos are saved to, e.g. "DCIM/Camera". */
+    data class Output(val longSide: Int, val ratio: AspectRatio, val jpegQuality: Int, val folder: String)
     data class Stamp(val format: StampFormat, val color: StampColor, val date: LocalDate?) {
         fun text(fallback: LocalDate = LocalDate.now()): String = format.format(date ?: fallback)
     }
@@ -68,7 +70,7 @@ class VintageCamera(private val context: Context) {
 
     @Volatile var look: Look = Look(Presets.IXUS)
     @Volatile var stamp: Stamp? = null
-    @Volatile var output: Output = Output(VintageEngine.REFERENCE_SIZE, AspectRatio.R4_3, 95)
+    @Volatile var output: Output = Output(VintageEngine.REFERENCE_SIZE, AspectRatio.R4_3, 95, SaveLocation.CAMERA.relativePath)
 
     @Volatile var lensFacing: Int = CameraSelector.LENS_FACING_BACK
         private set
@@ -316,7 +318,7 @@ class VintageCamera(private val context: Context) {
                     try {
                         val shot = PhotoDeveloper.develop(
                             context, prepared, look,
-                            stamp?.let { it.text() to it.color }, out.jpegQuality,
+                            stamp?.let { it.text() to it.color }, out.jpegQuality, out.folder,
                         )
                         mainExecutor.execute { onSaved(shot) }
                     } catch (t: Throwable) {

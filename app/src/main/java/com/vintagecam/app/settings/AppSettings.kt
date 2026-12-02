@@ -31,6 +31,12 @@ enum class AspectRatio(val label: String, val long: Int, val short: Int) {
     val portrait: Float get() = short.toFloat() / long
 }
 
+/** Where photos are written. CAMERA puts them next to the phone camera's own shots. */
+enum class SaveLocation(val label: String, val relativePath: String) {
+    CAMERA("Thư viện chính", "DCIM/Camera"),
+    ALBUM("Album riêng", "DCIM/VintageCam"),
+}
+
 enum class WhiteBalance(val label: String, val awbMode: Int) {
     AUTO("WB Auto", CaptureRequest.CONTROL_AWB_MODE_AUTO),
     DAYLIGHT("Nắng", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT),
@@ -64,6 +70,7 @@ data class AppSettings(
     val wb: WhiteBalance = WhiteBalance.AUTO,
     /** Exposure compensation in EV, -2..+2. */
     val ev: Float = 0f,
+    val saveTo: SaveLocation = SaveLocation.CAMERA,
 ) {
     fun intensityFor(id: String): Float = intensities[id] ?: 1f
 
@@ -130,6 +137,7 @@ class SettingsStore(context: Context) {
             burst = prefs.getInt("burst", d.burst),
             wb = enumOr("wb", d.wb),
             ev = prefs.getFloat("ev", d.ev),
+            saveTo = enumOr("saveTo", d.saveTo),
         )
     }
 
@@ -156,6 +164,7 @@ class SettingsStore(context: Context) {
             putInt("burst", s.burst)
             putString("wb", s.wb.name)
             putFloat("ev", s.ev)
+            putString("saveTo", s.saveTo.name)
         }.apply()
     }
 

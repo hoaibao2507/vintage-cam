@@ -53,7 +53,7 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - Lần đầu, Android sẽ hỏi cho phép Vintage Cam "cài ứng dụng không rõ nguồn gốc", sau đó xác nhận cài trong hộp thoại hệ thống. Từ Android 12, các lần cập nhật sau thường không cần xác nhận lại.
 - Repo phải để **public** thì app mới đọc được Releases.
 
-Ảnh được lưu vào `DCIM/VintageCam`.
+Ảnh được lưu vào thư mục Camera chính (`DCIM/Camera`) nên hiện ngay trong Thư viện ảnh, cạnh ảnh chụp bằng camera gốc. Muốn tách riêng thì chọn **Cài đặt → Lưu ảnh vào → Album riêng** (`DCIM/VintageCam`).
 
 ## Tải APK
 
