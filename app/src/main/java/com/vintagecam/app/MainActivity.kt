@@ -1,0 +1,104 @@
+package com.vintagecam.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.KeyEvent
+import android.view.OrientationEventListener
+import android.view.Surface
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import com.vintagecam.app.camera.VintageCamera
+import com.vintagecam.app.ui.CameraScreen
+import com.vintagecam.app.ui.PermissionScreen
+import kotlinx.coroutines.flow.MutableSharedFlow
+
+class MainActivity : ComponentActivity() {
+
+    private val camera by lazy { VintageCamera(applicationContext) }
+
+    /** Volume keys act as a shutter button, like a real camera's half-press. */
+    private val shutterKeys = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    private val orientationListener by lazy {
+        object : OrientationEventListener(this) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                val rotation = when (orientation) {
+                    in 45 until 135 -> Surface.ROTATION_270
+                    in 135 until 225 -> Surface.ROTATION_180
+                    in 225 until 315 -> Surface.ROTATION_90
+                    else -> Surface.ROTATION_0
+                }
+                camera.setTargetRotation(rotation)
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            var granted by remember { mutableStateOf(hasCameraPermission()) }
+            var asked by remember { mutableStateOf(false) }
+            val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                granted = it
+                asked = true
+            }
+            LaunchedEffect(Unit) {
+                if (!granted) launcher.launch(Manifest.permission.CAMERA)
+            }
+            if (granted) {
+                CameraScreen(camera, shutterKeys)
+            } else {
+                PermissionScreen(
+                    showSettings = asked,
+                    onRequest = { launcher.launch(Manifest.permission.CAMERA) },
+                    onOpenSettings = {
+                        startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                        )
+                    },
+                )
+            }
+        }
+    }
+
+    private fun hasCameraPermission() =
+        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+
+    override fun onStart() {
+        super.onStart()
+        if (orientationListener.canDetectOrientation()) orientationListener.enable()
+    }
+
+    override fun onStop() {
+        orientationListener.disable()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) camera.shutdown()
+        super.onDestroy()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event.repeatCount == 0 && hasCameraPermission()) shutterKeys.tryEmit(Unit)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+}

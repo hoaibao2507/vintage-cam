@@ -1,0 +1,10 @@
+.gradle/
+build/
+app/build/
+local.properties
+*.jks
+!keystore/vintagecam-dev.jks
+# local test photos (personal / third-party images) — never committed
+samples/
+.idea/
+*.iml

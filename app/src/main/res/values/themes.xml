@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.VintageCam" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/body</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <color name="body">#FF161514</color>
+    <color name="icon_bg">#FFC9CBCE</color>
+</resources>

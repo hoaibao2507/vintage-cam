@@ -1,0 +1,181 @@
+package com.vintagecam.filter
+
+/**
+ * One "film stock" of the camera. All values are applied in gamma (display) space,
+ * the same way an early-2000s CCD camera baked its look straight into the JPEG.
+ */
+class Preset(
+    val id: String,
+    val name: String,
+    /** Overall gain before the tone curve. */
+    val exposure: Float = 1f,
+    /** White balance multipliers (R, G, B). */
+    val wb: FloatArray = floatArrayOf(1f, 1f, 1f),
+    /** 3x3 channel mixer, row-major: out = M * in. Emulates the CCD colour filter response. */
+    val mixer: FloatArray = IDENTITY,
+    /** Strength of the S-curve, 0 = linear. */
+    val contrast: Float = 0f,
+    /** Mid-tone gamma applied before the S-curve (>1 darker, <1 brighter). */
+    val gamma: Float = 1f,
+    /** Input level that maps to pure white. Below 1 = early highlight clipping like a small CCD. */
+    val whitePoint: Float = 1f,
+    /** Output black level (faded / lifted blacks). */
+    val blackLift: Float = 0f,
+    /** Output white level. */
+    val whiteLevel: Float = 1f,
+    val saturation: Float = 1f,
+    /** Added colour in the shadows (R, G, B). */
+    val shadowTint: FloatArray = ZERO,
+    /** Added colour in the highlights (R, G, B). */
+    val highlightTint: FloatArray = ZERO,
+    /** Corner darkening, 0..1. */
+    val vignette: Float = 0f,
+    /** Luma noise amplitude. */
+    val grain: Float = 0f,
+    /** Colour noise amplitude in the shadows (typical CCD blotches). */
+    val chromaNoise: Float = 0f,
+    /** Highlight glow (bloom / blooming CCD wells). */
+    val bloom: Float = 0f,
+    val bloomThreshold: Float = 0.75f,
+    val monochrome: Boolean = false,
+) {
+    internal val curve: FloatArray = buildCurve()
+
+    private fun buildCurve(): FloatArray {
+        val out = FloatArray(CURVE_SIZE)
+        for (i in 0 until CURVE_SIZE) {
+            var x = i / (CURVE_SIZE - 1f)
+            x = (x / whitePoint).coerceAtMost(1f)
+            x = Math.pow(x.toDouble(), gamma.toDouble()).toFloat()
+            val s = x * x * (3f - 2f * x)
+            x += contrast * (s - x)
+            out[i] = blackLift + x * (whiteLevel - blackLift)
+        }
+        return out
+    }
+
+    companion object {
+        const val CURVE_SIZE = 1024
+        val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+        val ZERO = floatArrayOf(0f, 0f, 0f)
+    }
+}
+
+object Presets {
+    /** Canon IXUS / IXY in daylight: warm golden cast, olive greens, cyan-leaning skies, hot highlights. */
+    val IXUS = Preset(
+        id = "ixus", name = "IXUS",
+        exposure = 1.04f,
+        wb = floatArrayOf(1.06f, 1.0f, 0.90f),
+        mixer = floatArrayOf(
+            1.10f, -0.06f, -0.04f,
+            0.03f, 0.99f, -0.02f,
+            -0.05f, 0.12f, 0.93f,
+        ),
+        contrast = 0.32f,
+        gamma = 0.96f,
+        whitePoint = 0.93f,
+        blackLift = 0.025f,
+        saturation = 1.10f,
+        shadowTint = floatArrayOf(-0.010f, 0.012f, 0.028f),
+        highlightTint = floatArrayOf(0.022f, 0.012f, -0.012f),
+        vignette = 0.22f,
+        grain = 0.040f,
+        chromaNoise = 0.030f,
+        bloom = 0.28f,
+        bloomThreshold = 0.70f,
+    )
+
+    /** Night party with the built-in flash: punchy, crushed blacks, fast fall-off into dark corners. */
+    val FLASH = Preset(
+        id = "flash", name = "FLASH",
+        exposure = 1.10f,
+        wb = floatArrayOf(1.02f, 1.0f, 0.97f),
+        mixer = floatArrayOf(
+            1.14f, -0.09f, -0.05f,
+            -0.02f, 1.03f, -0.01f,
+            -0.02f, 0.03f, 0.99f,
+        ),
+        contrast = 0.55f,
+        gamma = 1.12f,
+        whitePoint = 0.88f,
+        blackLift = 0.0f,
+        saturation = 1.20f,
+        shadowTint = floatArrayOf(0.0f, 0.004f, 0.022f),
+        highlightTint = floatArrayOf(0.020f, 0.012f, 0.0f),
+        vignette = 0.55f,
+        grain = 0.055f,
+        chromaNoise = 0.045f,
+        bloom = 0.35f,
+        bloomThreshold = 0.74f,
+    )
+
+    /** Indoor shot that never got white-balanced: amber, faded, noisy — the "found on an old SD card" feel. */
+    val MEMORY = Preset(
+        id = "memory", name = "MEMORY",
+        exposure = 1.02f,
+        wb = floatArrayOf(1.12f, 1.0f, 0.76f),
+        mixer = floatArrayOf(
+            1.04f, -0.02f, -0.02f,
+            0.02f, 0.98f, 0.0f,
+            0.0f, 0.06f, 0.94f,
+        ),
+        contrast = 0.22f,
+        gamma = 0.94f,
+        whitePoint = 0.96f,
+        blackLift = 0.075f,
+        whiteLevel = 0.97f,
+        saturation = 0.86f,
+        shadowTint = floatArrayOf(0.018f, 0.0f, 0.030f),
+        highlightTint = floatArrayOf(0.040f, 0.020f, -0.030f),
+        vignette = 0.35f,
+        grain = 0.070f,
+        chromaNoise = 0.050f,
+        bloom = 0.32f,
+        bloomThreshold = 0.65f,
+    )
+
+    /** Cool, slightly green fluorescent look of Sony Cyber-shot style CCDs. */
+    val CYBER = Preset(
+        id = "cyber", name = "CYBER",
+        exposure = 1.03f,
+        wb = floatArrayOf(0.94f, 1.02f, 1.06f),
+        mixer = floatArrayOf(
+            1.06f, -0.04f, -0.02f,
+            -0.02f, 1.05f, -0.03f,
+            -0.04f, 0.10f, 0.94f,
+        ),
+        contrast = 0.38f,
+        gamma = 1.0f,
+        whitePoint = 0.92f,
+        blackLift = 0.03f,
+        saturation = 1.05f,
+        shadowTint = floatArrayOf(-0.015f, 0.015f, 0.030f),
+        highlightTint = floatArrayOf(0.0f, 0.012f, 0.010f),
+        vignette = 0.25f,
+        grain = 0.045f,
+        chromaNoise = 0.035f,
+        bloom = 0.25f,
+        bloomThreshold = 0.72f,
+    )
+
+    /** Black & white mode of the same camera. */
+    val MONO = Preset(
+        id = "mono", name = "B&W",
+        exposure = 1.04f,
+        contrast = 0.45f,
+        gamma = 1.02f,
+        whitePoint = 0.94f,
+        blackLift = 0.035f,
+        highlightTint = floatArrayOf(0.012f, 0.006f, -0.010f),
+        vignette = 0.32f,
+        grain = 0.070f,
+        bloom = 0.22f,
+        bloomThreshold = 0.72f,
+        monochrome = true,
+    )
+
+    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, MONO)
+
+    fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
+}
