@@ -65,6 +65,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
     private class CamSurface(val tex: Int, val st: SurfaceTexture, val width: Int, val height: Int) {
         @Volatile var rotation = -1
+        /** True when the camera already wrote its orientation (and front mirror) into the texture matrix. */
+        @Volatile var cameraTransform = true
         var cameraDone = false
         var superseded = false
     }
@@ -151,6 +153,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             current = cs
 
             request.setTransformationInfoListener(mainExecutor) { info ->
+                cs.cameraTransform = info.hasCameraTransform()
                 cs.rotation = info.rotationDegrees
                 requestRender()
             }
@@ -173,7 +176,9 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         override fun onDrawFrame(gl: GL10?) {
             val cs = current
             val lk = look
-            if (failed || cs == null || lk == null) {
+            if (failed || cs == null || lk == null || cs.rotation < 0) {
+                // Until we know how the frames are oriented, consume them and show black.
+                if (cs != null && !failed) runCatching { cs.st.updateTexImage() }
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 return
@@ -206,14 +211,24 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             }
 
             // ── display uv → camera texture mapping (centre-crop, mirror, rotation) ──
-            val rot = if (cs.rotation >= 0) cs.rotation else 90
-            val (cw, ch) = if (rot % 180 == 90) cs.height to cs.width else cs.width to cs.height
+            // When the Surface is connected straight to the camera (the normal case), the
+            // SurfaceTexture matrix already turns the sensor image upright for the phone's
+            // natural (portrait) orientation and mirrors the front camera. Rotating again by
+            // rotationDegrees showed the picture sideways and squashed, so our own rotation
+            // and mirror are only applied when the camera did not do it.
+            val camXform = cs.cameraTransform
+            val rot = if (camXform) 0 else cs.rotation
+            val flip = mirror && !camXform
+            // Size of the image as seen through texMatrix (swapped if the matrix holds a 90° turn).
+            val texTurned = abs(texMatrix[0]) < abs(texMatrix[4])
+            val (bw, bh) = if (texTurned) cs.height to cs.width else cs.width to cs.height
+            val (cw, ch) = if (rot % 180 == 90) bh to bw else bw to bh
             val contentAspect = cw.toFloat() / ch
             val viewAspect = viewW.toFloat() / viewH
             val sx = if (contentAspect > viewAspect) viewAspect / contentAspect else 1f
             val sy = if (contentAspect > viewAspect) 1f else contentAspect / viewAspect
             var m = affine(sx, 0f, 0.5f * (1 - sx), 0f, sy, 0.5f * (1 - sy))
-            if (mirror) m = mul(affine(-1f, 0f, 1f, 0f, 1f, 0f), m)
+            if (flip) m = mul(affine(-1f, 0f, 1f, 0f, 1f, 0f), m)
             val r = when (rot) {
                 90 -> affine(0f, 1f, 0f, -1f, 0f, 1f)
                 180 -> affine(-1f, 0f, 1f, 0f, -1f, 1f)

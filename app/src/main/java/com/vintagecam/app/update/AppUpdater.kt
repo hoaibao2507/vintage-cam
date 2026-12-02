@@ -1,0 +1,262 @@
+package com.vintagecam.app.update
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import com.vintagecam.app.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Self-update from the GitHub Releases that CI publishes on every push to main.
+ *
+ * Android never lets a sideloaded app replace itself silently the first time: the user confirms
+ * once in the system dialog (and allows "install unknown apps" for Vintage Cam once). From then on
+ * the app is the installer of record, so on Android 12+ later updates usually go through without
+ * the extra confirmation.
+ */
+object AppUpdater {
+
+    data class Release(
+        val versionCode: Int,
+        val versionName: String,
+        val apkUrl: String,
+        val size: Long,
+        val notes: String,
+    )
+
+    sealed interface State {
+        data object Idle : State
+        data object Checking : State
+        data object UpToDate : State
+        data class Available(val release: Release) : State
+        /** The user must allow "install unknown apps" for Vintage Cam before we can install. */
+        data class NeedsPermission(val release: Release) : State
+        data class Downloading(val release: Release, val progress: Float) : State
+        data class Installing(val release: Release) : State
+        data class Failed(val message: String, val release: Release? = null) : State
+    }
+
+    private const val TAG = "AppUpdater"
+    private const val PREFS = "updater"
+    private const val KEY_SKIPPED = "skipped"
+    private const val ACTION_STATUS = "com.vintagecam.app.UPDATE_STATUS"
+
+    private val _state = MutableStateFlow<State>(State.Idle)
+    val state: StateFlow<State> = _state
+
+    val currentVersion: String get() = BuildConfig.VERSION_NAME
+
+    /**
+     * Looks for a newer release. [manual] = the user pressed "check": show "up to date" and
+     * ignore a version they previously dismissed.
+     */
+    suspend fun check(context: Context, manual: Boolean) {
+        val busy = _state.value
+        if (busy is State.Checking || busy is State.Downloading || busy is State.Installing) return
+        if (BuildConfig.GITHUB_REPO.isBlank()) return
+        _state.value = State.Checking
+        _state.value = try {
+            val latest = withContext(Dispatchers.IO) { fetchLatest() }
+            val skipped = prefs(context).getInt(KEY_SKIPPED, 0)
+            when {
+                latest == null || latest.versionCode <= BuildConfig.VERSION_CODE ->
+                    if (manual) State.UpToDate else State.Idle
+                !manual && latest.versionCode == skipped -> State.Idle
+                else -> State.Available(latest)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "update check failed", t)
+            if (manual) State.Failed("Không kiểm tra được bản mới. Kiểm tra kết nối mạng.") else State.Idle
+        }
+    }
+
+    /** "Để sau": hide the banner for this version until the user checks manually. */
+    fun dismiss(context: Context) {
+        val s = _state.value
+        val release = when (s) {
+            is State.Available -> s.release
+            is State.NeedsPermission -> s.release
+            is State.Failed -> s.release
+            else -> null
+        }
+        release?.let { prefs(context).edit().putInt(KEY_SKIPPED, it.versionCode).apply() }
+        _state.value = State.Idle
+    }
+
+    fun clearMessage() {
+        val s = _state.value
+        if (s is State.UpToDate || (s is State.Failed && s.release == null)) _state.value = State.Idle
+    }
+
+    /** Downloads the APK into a PackageInstaller session and hands it to the system installer. */
+    suspend fun install(context: Context, release: Release) {
+        val app = context.applicationContext
+        if (!app.packageManager.canRequestPackageInstalls()) {
+            _state.value = State.NeedsPermission(release)
+            return
+        }
+        _state.value = State.Downloading(release, 0f)
+        try {
+            withContext(Dispatchers.IO) { downloadAndCommit(app, release) }
+            _state.value = State.Installing(release)
+        } catch (t: Throwable) {
+            Log.e(TAG, "update failed", t)
+            _state.value = State.Failed("Tải bản cập nhật thất bại: ${t.message ?: "lỗi mạng"}", release)
+        }
+    }
+
+    /** Opens the system page where the user allows Vintage Cam to install updates. */
+    fun permissionIntent(context: Context): Intent =
+        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
+
+    /** Call when the app comes back to the foreground: continue if the permission was just granted. */
+    suspend fun onResume(context: Context) {
+        val s = _state.value
+        if (s is State.NeedsPermission && context.packageManager.canRequestPackageInstalls()) {
+            install(context, s.release)
+        }
+    }
+
+    // ── internals ────────────────────────────────────────────────────────
+
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun open(url: String): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 20_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "VintageCam-Updater")
+        }
+
+    private fun fetchLatest(): Release? {
+        val conn = open("https://api.github.com/repos/${BuildConfig.GITHUB_REPO}/releases/latest")
+        conn.setRequestProperty("Accept", "application/vnd.github+json")
+        try {
+            if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+            val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val tag = json.optString("tag_name")
+            // CI tags releases "build-<run number>"; the run number is also the versionCode.
+            val code = Regex("""(\d+)\s*$""").find(tag)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            val assets = json.optJSONArray("assets") ?: return null
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                if (a.optString("name").endsWith(".apk", ignoreCase = true)) {
+                    return Release(
+                        versionCode = code,
+                        versionName = "1.0.$code",
+                        apkUrl = a.getString("browser_download_url"),
+                        size = a.optLong("size", -1L),
+                        notes = json.optString("body").trim(),
+                    )
+                }
+            }
+            return null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadAndCommit(context: Context, release: Release) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            if (release.size > 0) setSize(release.size)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val sessionId = installer.createSession(params)
+        try {
+            installer.openSession(sessionId).use { session ->
+                val conn = open(release.apkUrl)
+                try {
+                    if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
+                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.size
+                    conn.inputStream.use { input ->
+                        session.openWrite("base.apk", 0, total).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            var done = 0L
+                            var lastReported = 0f
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                done += n
+                                if (total > 0) {
+                                    val p = (done.toFloat() / total).coerceIn(0f, 1f)
+                                    if (p - lastReported >= 0.01f) {
+                                        lastReported = p
+                                        _state.value = State.Downloading(release, p)
+                                    }
+                                }
+                            }
+                            session.fsync(out)
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                val intent = Intent(context, UpdateReceiver::class.java).setAction(ACTION_STATUS)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0)
+                val pending = PendingIntent.getBroadcast(context, sessionId, intent, flags)
+                session.commit(pending.intentSender)
+            }
+        } catch (t: Throwable) {
+            runCatching { installer.abandonSession(sessionId) }
+            throw t
+        }
+    }
+
+    internal fun onInstallStatus(context: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val confirm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION") intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                }
+                if (confirm != null) {
+                    confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(confirm) }.onFailure {
+                        _state.value = State.Failed("Không mở được trình cài đặt: ${it.message}")
+                    }
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> Unit // the process is replaced by the new version
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                val s = _state.value
+                _state.value = if (s is State.Installing) State.Available(s.release) else State.Idle
+            }
+            else -> {
+                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                val s = _state.value
+                _state.value = State.Failed(
+                    "Cài bản mới thất bại" + (msg?.let { ": $it" } ?: ""),
+                    (s as? State.Installing)?.release,
+                )
+            }
+        }
+    }
+}
+
+/** Receives the result of the PackageInstaller session. */
+class UpdateReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        AppUpdater.onInstallStatus(context, intent)
+    }
+}

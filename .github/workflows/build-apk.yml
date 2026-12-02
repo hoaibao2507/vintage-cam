@@ -60,13 +60,20 @@ jobs:
           name: VintageCam-1.0.${{ github.run_number }}
           path: out/*.apk
 
+      # The app checks releases/latest and installs the .apk asset, so every build must be
+      # published as the latest release with the tag "build-<run number>" (= versionCode).
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
+          {
+            printf '%s\n\n' "${COMMIT_MSG:-Bản build tự động}"
+            echo "Commit ${{ github.sha }}. Cập nhật ngay trong app (Cài đặt → Kiểm tra cập nhật) hoặc tải file .apk bên dưới."
+          } > notes.md
           gh release create "build-${{ github.run_number }}" out/*.apk \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
             --title "Vintage Cam 1.0.${{ github.run_number }}" \
-            --notes "APK tự động build từ commit ${{ github.sha }}. Tải file .apk bên dưới và cài trên điện thoại Android." \
+            --notes-file notes.md \
             --latest

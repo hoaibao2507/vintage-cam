@@ -44,7 +44,14 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - Ảnh được xử lý với tông màu hiện tại. Date stamp lấy ngày chụp gốc trong EXIF.
 
 **Giao diện**
-- Phong cách liquid glass: các nút kính trong suốt nổi trên khung ngắm bo góc.
+- Phong cách liquid glass: thanh công cụ dạng viên kính, dock công cụ một chạm, bộ chọn tông màu có chấm màu xem trước, nền phát sáng nhẹ theo tông đang chọn.
+- Trang Cài đặt chia nhóm, dùng nút chọn dạng segmented và công tắc.
+
+**Tự cập nhật**
+- Mỗi lần mở app, Vintage Cam kiểm tra bản mới trên GitHub Releases. Có bản mới thì hiện thông báo: bấm **Cập nhật** để tải và cài đè ngay trong app.
+- Có thể kiểm tra thủ công ở **Cài đặt → Ứng dụng → Kiểm tra cập nhật**.
+- Lần đầu, Android sẽ hỏi cho phép Vintage Cam "cài ứng dụng không rõ nguồn gốc", sau đó xác nhận cài trong hộp thoại hệ thống. Từ Android 12, các lần cập nhật sau thường không cần xác nhận lại.
+- Repo phải để **public** thì app mới đọc được Releases.
 
 Ảnh được lưu vào `DCIM/VintageCam`.
 
@@ -57,6 +64,8 @@ Mỗi lần push lên `main`, GitHub Actions sẽ build và tạo một bản **
 3. Mở file để cài. Nếu được hỏi, cho phép trình duyệt hoặc trình quản lý file "Cài đặt ứng dụng không rõ nguồn gốc".
 
 Các bản build đều ký bằng cùng một khóa, nên bản mới cài đè lên bản cũ mà không mất dữ liệu.
+
+Chỉ cần cài tay một lần. Từ bản có tính năng tự cập nhật trở đi, app tự báo khi có bản mới.
 
 ## Cấu trúc
 

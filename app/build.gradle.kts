@@ -6,6 +6,8 @@ plugins {
 
 // CI run number becomes the version, so each new APK installs over the previous one.
 val buildNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+// Where the in-app updater looks for new releases ("owner/repo").
+val githubRepo = System.getenv("GITHUB_REPOSITORY") ?: "hoaibao2507/vintage-cam"
 
 android {
     namespace = "com.vintagecam.app"
@@ -18,6 +20,7 @@ android {
         targetSdk = 35
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
+        buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
     }
 
     signingConfigs {
