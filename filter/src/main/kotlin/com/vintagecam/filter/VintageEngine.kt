@@ -11,10 +11,10 @@ import kotlin.math.roundToInt
  * photo, the "LCD" viewfinder and the desktop tests. The GPU viewfinder shader mirrors
  * these steps one for one (see GlViewfinder in the app module):
  *
- * 1. optics: sharpen / soften
- * 2. colour: one 3D LUT lookup ([Preset.grade]: white balance + exposure → channel mixer →
- *    per-hue tune → tone curve → saturation → split toning, or an imported LUT), blended with
- *    the original by `intensity`
+ * 1. optics: sharpen / soften (less sharpening on skin with [Scene.skinGuard])
+ * 2. colour: the scene's light and highlight shoulder ([Scene]), then one 3D LUT lookup
+ *    ([Preset.grade]: white balance + exposure → channel mixer → per-hue tune → tone curve →
+ *    saturation → split toning, or an imported LUT), blended with the original by `intensity`
  * 3. glow (bloom) → vignette → grain
  */
 object VintageEngine {
@@ -30,8 +30,9 @@ object VintageEngine {
      *
      * @param seed changes the grain pattern (use a frame counter for live preview).
      * @param parallel split the work over all cores.
+     * @param scene what this picture adapts to ([SceneAnalyzer]); [Scene.NONE] = the plain look.
      */
-    fun process(px: IntArray, w: Int, h: Int, look: Look, seed: Int, parallel: Boolean) {
+    fun process(px: IntArray, w: Int, h: Int, look: Look, seed: Int, parallel: Boolean, scene: Scene = Scene.NONE) {
         val longSide = max(w, h)
         // A full-size photo is too big for the per-thread scratch, so each optics step used to
         // allocate a buffer as big as the photo (48 MB at 12 MP). They now share one.
@@ -43,7 +44,9 @@ object VintageEngine {
         val kEdge = look.softKEdge
         if (abs(k) > 0.02f || abs(kEdge) > 0.02f) {
             val radius = max(1, look.softRadius(longSide).roundToInt())
-            Softness.apply(px, w, h, k, radius, parallel, kEdge, big?.value)
+            // skin is spared the sharpening (pores, fine lines), not the softening
+            val guard = if (k > 0f || kEdge > 0f) scene.skinGuard else 0f
+            Softness.apply(px, w, h, k, radius, parallel, kEdge, big?.value, guard, scene.mask)
         }
         // wider mask on top: flattens (or boosts) mid-size detail, the micro-contrast of the optics
         val microK = look.microK
@@ -52,7 +55,9 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
-        forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, look) }
+        forRows(h, parallel) { y0, y1 ->
+            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene) else colorPass(px, w, y0, y1, look)
+        }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
         val fin = Finish(
@@ -104,6 +109,55 @@ object VintageEngine {
                 b = bi + (b - bi) * t
             }
             px[i] = pack(r, g, b)
+        }
+    }
+
+    /**
+     * [colorPass] with the scene's flash light and highlight shoulder in front of the LUT. Both
+     * scale the colour as a whole (all channels by one factor), so hues stay put.
+     */
+    private fun adaptiveColorPass(px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene) {
+        val t = look.intensity
+        val lut = look.preset.grade
+        val tmp = FloatArray(3)
+        val longSide = max(w, h).toFloat()
+        val invLong = 1f / longSide
+        val sx = s.subjectX * w * invLong
+        val sy = s.subjectY * h * invLong
+        val flash = s.flash
+        val mask = s.mask
+        val knee = s.knee
+        val a = s.shoulder
+        for (y in y0 until y1) {
+            val py = (y + 0.5f) * invLong
+            val v = (y + 0.5f) / h
+            val row = y * w
+            for (x in 0 until w) {
+                val i = row + x
+                val c = px[i]
+                var ri = ((c shr 16) and 0xff) * INV255
+                var gi = ((c shr 8) and 0xff) * INV255
+                var bi = (c and 0xff) * INV255
+                var k = 1f
+                if (flash > 0f) {
+                    val near = mask?.sample((x + 0.5f) / w, v) ?: -1f
+                    k = Scene.light((x + 0.5f) * invLong, py, sx, sy, s.subjectR, flash, near)
+                }
+                val top = max(ri, max(gi, bi)) * k
+                if (top > knee) k *= Scene.shoulder(top, knee, a) / top
+                ri *= k; gi *= k; bi *= k
+
+                lut.sample(ri, gi, bi, tmp)
+                var r = tmp[0]
+                var g = tmp[1]
+                var b = tmp[2]
+                if (t < 1f) {
+                    r = ri + (r - ri) * t
+                    g = gi + (g - gi) * t
+                    b = bi + (b - bi) * t
+                }
+                px[i] = pack(r, g, b)
+            }
         }
     }
 
@@ -276,10 +330,14 @@ object VintageEngine {
             px: IntArray, w: Int, h: Int, k: Float, radius: Int, parallel: Boolean, kEdge: Float = k,
             /** A buffer of at least w × h pixels to use; null = the per-thread scratch. */
             work: IntArray? = null,
+            /** Share of the sharpening (k > 0) taken off skin-coloured pixels, 0..1. */
+            skinGuard: Float = 0f,
+            /** Limits [skinGuard] to the person, when known. */
+            mask: SubjectMask? = null,
         ) {
             val tmp = work ?: scratchFor(w * h)
             forRows(h, parallel) { y0, y1 -> blurRows(px, tmp, w, radius, y0, y1) }
-            forRows(w, parallel) { x0, x1 -> blurColsAndMix(tmp, px, w, h, radius, k, kEdge, x0, x1) }
+            forRows(w, parallel) { x0, x1 -> blurColsAndMix(tmp, px, w, h, radius, k, kEdge, x0, x1, skinGuard, mask) }
         }
 
         /** A buffer of at least [n] pixels: reused per thread for preview-sized frames. */
@@ -310,7 +368,10 @@ object VintageEngine {
         }
 
         /** Vertical blur of [blur] fused with the final mix into [px] (no extra buffer). */
-        private fun blurColsAndMix(blur: IntArray, px: IntArray, w: Int, h: Int, r: Int, kc: Float, ke: Float, x0: Int, x1: Int) {
+        private fun blurColsAndMix(
+            blur: IntArray, px: IntArray, w: Int, h: Int, r: Int, kc: Float, ke: Float, x0: Int, x1: Int,
+            guard: Float, mask: SubjectMask?,
+        ) {
             val inv = 1f / (2 * r + 1)
             val cx = (w - 1) * 0.5f
             val cy = (h - 1) * 0.5f
@@ -327,12 +388,17 @@ object VintageEngine {
                 }
                 for (y in 0 until h) {
                     val ny = (y - cy) * invCy
-                    val k = kx + dk * ny * ny
+                    var k = kx + dk * ny * ny
                     val i = y * w + x
                     val o = px[i]
                     val oRed = (o shr 16) and 0xff
                     val oGreen = (o shr 8) and 0xff
                     val oBlue = o and 0xff
+                    if (guard > 0f && k > 0f) {
+                        var s = Scene.skin(oRed * INV255, oGreen * INV255, oBlue * INV255)
+                        if (s > 0f && mask != null) s *= mask.sample((x + 0.5f) / w, (y + 0.5f) / h)
+                        k *= 1f - guard * s
+                    }
                     val nr = oRed + k * (oRed - sr * inv)
                     val ng = oGreen + k * (oGreen - sg * inv)
                     val nb = oBlue + k * (oBlue - sb * inv)

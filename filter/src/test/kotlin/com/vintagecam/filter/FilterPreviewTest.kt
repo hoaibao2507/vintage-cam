@@ -322,7 +322,10 @@ class FilterPreviewTest {
             presets.forEachIndexed { col, p ->
                 val px = base.copyOf()
                 val t0 = System.nanoTime()
-                VintageEngine.process(px, w, h, Look(p), seed = 7, parallel = true)
+                // as the app does it, minus the person mask (no segmentation model on a desktop)
+                val look = Look(p)
+                val scene = SceneAnalyzer.analyze(px, w, h, look)
+                VintageEngine.process(px, w, h, look, seed = 7, parallel = true, scene = scene)
                 val (fmt, color) = stamps[(row + col) % stamps.size]
                 DateStamp.draw(px, w, h, fmt.format(LocalDate.of(2026, 12, 2)), color)
                 val ms = (System.nanoTime() - t0) / 1_000_000
@@ -337,6 +340,48 @@ class FilterPreviewTest {
         }
         g.dispose()
         ImageIO.write(sheet, "jpg", File(outDir, "contact_sheet.jpg"))
+    }
+
+    /**
+     * Before/after of the smart look and the simulated flash: per photo, FRESH and FLASH plain,
+     * then adapted to the picture. Written to `samples/out/smart_compare.jpg`.
+     */
+    @Test
+    fun renderSmartComparison() {
+        val photos = samplesDir.listFiles { f -> f.extension.lowercase() in setOf("jpg", "jpeg", "png") }
+            ?.sortedBy { it.name }.orEmpty()
+        if (photos.isEmpty()) return
+        val outDir = File(samplesDir, "out").apply { mkdirs() }
+        val cell = 420
+        val columns = listOf(
+            "FRESH" to (Look(Presets.FRESH, smart = false) to false),
+            "FRESH smart" to (Look(Presets.FRESH) to true),
+            "FLASH no light" to (Look(Presets.FLASH, smart = false) to false),
+            "FLASH smart" to (Look(Presets.FLASH) to true),
+        )
+        val sheet = BufferedImage(columns.size * cell, photos.size * cell + 30, BufferedImage.TYPE_INT_RGB)
+        val g = sheet.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = Color(20, 20, 20); g.fillRect(0, 0, sheet.width, sheet.height)
+        g.color = Color.WHITE; g.font = Font(Font.MONOSPACED, Font.BOLD, 16)
+        columns.forEachIndexed { i, (name, _) -> g.drawString(name, i * cell + 8, 21) }
+        photos.forEachIndexed { row, file ->
+            val src = scaleToLongSide(ImageIO.read(file), 1600)
+            val w = src.width; val h = src.height
+            val base = src.getRGB(0, 0, w, h, null, 0, w)
+            columns.forEachIndexed { col, (_, spec) ->
+                val (look, adapt) = spec
+                val px = base.copyOf()
+                val scene = if (adapt) SceneAnalyzer.analyze(px, w, h, look) else Scene.NONE
+                VintageEngine.process(px, w, h, look, seed = 7, parallel = true, scene = scene)
+                val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+                img.setRGB(0, 0, w, h, px, 0, w)
+                drawCell(g, img, col, row, cell)
+            }
+        }
+        g.dispose()
+        ImageIO.write(sheet, "jpg", File(outDir, "smart_compare.jpg"))
     }
 
     private fun gradient(w: Int, h: Int) = IntArray(w * h) { i ->

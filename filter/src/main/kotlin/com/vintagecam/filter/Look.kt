@@ -18,6 +18,11 @@ data class Look(
      * value: it is added, as an offset from the default, to the preset's own base ([Preset.softness]).
      */
     val softness: Float = DEFAULT_SOFTNESS,
+    /**
+     * Smart look: adapts to each picture (see [Scene]): highlights fitted so faces don't blow out,
+     * less sharpening on skin, and a person mask on saved photos.
+     */
+    val smart: Boolean = true,
 ) {
     /**
      * Preset base + user offset, kept in 0..1: 0 = crisp phone-like sharpening, ~0.44 = neutral,
@@ -54,6 +59,9 @@ data class Look(
 
     /** Radius of the micro-contrast mask for an image whose long side is [longSide]. */
     fun microRadius(longSide: Int): Float = longSide * MICRO_RADIUS
+
+    /** Strength of the preset's simulated flash ([Preset.flash]), scaled by [intensity]. */
+    val flashAmount: Float get() = preset.flash * intensity
 
     fun vignetteAmount(): Float = if (vignette) preset.vignette * intensity else 0f
     fun glowAmount(): Float = if (glow) preset.bloom * intensity else 0f

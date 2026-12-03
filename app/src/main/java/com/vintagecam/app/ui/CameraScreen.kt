@@ -397,7 +397,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 importing = "Đang xử lý ${i + 1}/${uris.size}"
                 try {
                     val shot = withContext(Dispatchers.Default) {
-                        PhotoDeveloper.importPhoto(context, uri, lookNow, stampNow, longSide, quality, saveTo.relativePath)
+                        PhotoDeveloper.importPhoto(
+                            context, uri, lookNow, stampNow, longSide, quality, saveTo.relativePath, cam.subjects,
+                        )
                     }
                     photos = trimPreviews(listOf(Photo(++shotKeys[0], shot.uri, shot.thumbnail.asImageBitmap())) + photos)
                 } catch (t: Throwable) {

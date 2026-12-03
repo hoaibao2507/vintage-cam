@@ -9,6 +9,8 @@ lifecycle = "2.11.1"
 coreKtx = "1.19.1"
 exifinterface = "1.4.2"
 junit = "4.13.2"
+# Person segmentation for the smart look; the model is bundled in the app (no download at run time).
+mlkitSelfie = "16.0.0-beta6"
 
 [libraries]
 camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
@@ -25,6 +27,7 @@ androidx-lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-ru
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 junit = { module = "junit:junit", version.ref = "junit" }
+mlkit-segmentation-selfie = { module = "com.google.mlkit:segmentation-selfie", version.ref = "mlkitSelfie" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

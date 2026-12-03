@@ -1,5 +1,8 @@
 package com.vintagecam.filter
 
+import kotlin.math.max
+import kotlin.math.min
+
 /**
  * One "film stock" of the camera. All values are applied in gamma (display) space,
  * the same way an early-2000s CCD camera baked its look straight into the JPEG.
@@ -68,6 +71,11 @@ class Preset(
     /** Local contrast: 1 = untouched, below 1 flattens mid-size detail (faded, low-micro-contrast film). */
     val microContrast: Float = 1f,
     val monochrome: Boolean = false,
+    /**
+     * Simulated on-camera flash, 0..1 (see [Scene]): the subject lit and lifted, the background
+     * falling off behind it, a soft hot spot. 0 = no flash light. Skipped when the real flash fired.
+     */
+    val flash: Float = 0f,
     /** When set, colour comes from this imported 3D LUT instead of the parameters above. */
     val lut: Lut3D? = null,
 ) {
@@ -78,6 +86,29 @@ class Preset(
      * Baked on first use, which takes a few tens of ms: warm it up off the UI thread.
      */
     val grade: Lut3D by lazy { lut ?: ColorGrade.bake(this) }
+
+    /**
+     * The input level (of the brightest channel, 0..1) from which this look stops showing any
+     * difference: its clipping point. Exposure above 1, a white point below 1 and a warm balance
+     * pull it down. Taken as the earlier of a grey and a skin-coloured ramp, since faces are what
+     * the [Scene] shoulder protects first. Read off [grade], so it works for imported LUTs too.
+     */
+    val clipLevel: Float by lazy { min(clipAlong(1f, 1f, 1f), clipAlong(1f, 0.78f, 0.65f)) }
+
+    /** Lowest scale v of the colour (r, g, b)·v whose graded brightest channel is already at its top. */
+    private fun clipAlong(r: Float, g: Float, b: Float): Float {
+        val out = FloatArray(3)
+        grade.sample(r, g, b, out)
+        val top = max(out[0], max(out[1], out[2])) - 0.5f / 255f
+        var level = 1f
+        for (i in 255 downTo 0) {
+            val v = i / 255f
+            grade.sample(r * v, g * v, b * v, out)
+            if (max(out[0], max(out[1], out[2])) < top) break
+            level = v
+        }
+        return level
+    }
 
     /** Tone curve: white point → mid-tone gamma → S-curve → output black/white levels. */
     fun tone(v: Float): Float {
@@ -161,7 +192,8 @@ object Presets {
         saturation = 1.14f,
         shadowTint = floatArrayOf(-0.006f, 0.010f, 0.026f),
         highlightTint = floatArrayOf(0.004f, 0.006f, 0.010f),
-        vignette = 0.62f,
+        // lighter than before the flash light: its fall-off darkens the background already
+        vignette = 0.34f,
         grain = 0.055f,
         chromaNoise = 0.060f,
         bloom = 0.42f,
@@ -170,6 +202,8 @@ object Presets {
         softness = 0.45f,
         edgeSoftness = 0.30f,
         aberration = 0.0008f,
+        // the flash itself: subject lit, background falling off behind it
+        flash = 1f,
     )
 
     /**

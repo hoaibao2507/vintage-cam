@@ -18,6 +18,7 @@ import androidx.core.content.ContextCompat
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Lut3D
+import com.vintagecam.filter.Scene
 import com.vintagecam.filter.StampColor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -39,6 +40,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     data class Stamp(val text: String, val color: StampColor)
 
     @Volatile var look: Look? = null
+    /** What the picture adapts to (smart look, flash light), from [VintageCamera]'s preview frames. */
+    @Volatile var scene: Scene = Scene.NONE
     @Volatile var stamp: Stamp? = null
     @Volatile var mirror: Boolean = false
 
@@ -385,6 +388,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         private fun draw(cs: CamSurface, lk: Look) {
             val p = lk.preset
+            val sc = scene
             // the preset's whole colour pipeline (or an imported LUT), baked into one 3D LUT
             val lut = p.grade
             if (uploadedLut !== lut) {
@@ -483,6 +487,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(u("uCa"), ca)
             GLES20.glUniform1f(u("uGrainCell"), lk.grainCell(longSide))
             GLES20.glUniform1f(u("uMicroK"), microK)
+            // the scene step (Scene): skin guard on the sharpening, flash light and shoulder before the LUT
+            GLES20.glUniform1f(u("uSkinGuard"), sc.skinGuard)
+            GLES20.glUniform1f(u("uKnee"), sc.knee)
+            GLES20.glUniform1f(u("uShoulder"), sc.shoulder)
+            GLES20.glUniform3f(
+                u("uFlash"), Scene.FLASH_LIFT * sc.flash, Scene.FLASH_DROP * sc.flash, Scene.FLASH_HOT * sc.flash,
+            )
+            GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
             GLES20.glUniform2f(u("uMicroY"), microY[0], microY[1])
             GLES20.glUniform2f(u("uBlurX"), blurX[0], blurX[1])
@@ -841,6 +853,11 @@ uniform float uSoftKEdge;
 uniform float uCa;
 uniform float uGrainCell;
 uniform float uMicroK;
+uniform float uSkinGuard;
+uniform float uKnee;
+uniform float uShoulder;
+uniform vec3 uFlash;
+uniform vec3 uSubject;
 uniform vec2 uMicroX;
 uniform vec2 uMicroY;
 uniform vec2 uBlurX;
@@ -872,6 +889,42 @@ float hash(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+// How much a colour looks like skin, 0..1 (Scene.skin).
+float skinW(vec3 c) {
+    float d = c.r - c.b;
+    if (d <= 0.02 || c.g > c.r) return 0.0;
+    float hue = (c.g - c.b) / d;
+    float sat = d / c.r;
+    return smoothstep(0.10, 0.22, hue) * (1.0 - smoothstep(0.70, 0.85, hue))
+         * smoothstep(0.10, 0.20, sat) * (1.0 - smoothstep(0.62, 0.78, sat))
+         * smoothstep(0.12, 0.28, c.r);
+}
+
+// The flash's light map at uv (Scene.light) around the centred stand-in subject: the viewfinder
+// has no person mask. uFlash = (lift, drop, hot spot), already scaled by the flash strength.
+float lightAt(vec2 uv) {
+    float ls = max(uViewSize.x, uViewSize.y);
+    vec2 p = uv * uViewSize / ls;
+    vec2 s = uSubject.xy * uViewSize / ls;
+    float d = length(p - s) / uSubject.z;
+    float n = 1.0 - smoothstep(0.7, 1.6, d);
+    float far = smoothstep(0.8, 3.0, d);
+    float bg = 1.0 - uFlash.y * (0.55 + 0.45 * far);
+    return mix(bg, 1.0 + uFlash.x, n) * (1.0 + uFlash.z * exp(-0.5 * d * d));
+}
+
+// The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light, then
+// the highlight shoulder on the brightest channel. One factor for all channels keeps the hue.
+vec3 adapt(vec3 c, vec2 uv) {
+    float k = uFlash.y > 0.0 ? lightAt(uv) : 1.0;
+    float top = max(c.r, max(c.g, c.b)) * k;
+    if (uShoulder > 0.0 && top > uKnee) {
+        float d = top - uKnee;
+        k *= (uKnee + d / (1.0 + uShoulder * d)) / top;
+    }
+    return c * k;
+}
+
 // The preset's colour pipeline, baked into a 3D LUT on the CPU (ColorGrade): one lookup.
 vec3 grade(vec3 c) {
     vec3 n = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
@@ -886,7 +939,7 @@ void main() {
                        + texture(uCam, vTex + uDownX - uDownY).rgb
                        + texture(uCam, vTex - uDownX + uDownY).rgb
                        + texture(uCam, vTex - uDownX - uDownY).rgb);
-        vec3 g = grade(s);
+        vec3 g = grade(adapt(s, vUv));
         float k = clamp((luma(g) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
         outColor = vec4(g * k, 1.0);
         return;
@@ -897,7 +950,7 @@ void main() {
                        + texture(uCam, vTex + uDownX - uDownY).rgb
                        + texture(uCam, vTex - uDownX + uDownY).rgb
                        + texture(uCam, vTex - uDownX - uDownY).rgb);
-        outColor = vec4(grade(s), 1.0);
+        outColor = vec4(grade(adapt(s, vUv)), 1.0);
         return;
     }
 
@@ -917,7 +970,10 @@ void main() {
                + texture(uCam, vTex - uBlurX - uBlurY).rgb;
         b = (b + c) / 5.0;
         // a compact lens: crisp in the centre, softer toward the corners
-        c = clamp(c + mix(uSoftK, uSoftKEdge, r2) * (c - b), 0.0, 1.0);
+        float k = mix(uSoftK, uSoftKEdge, r2);
+        // the smart look spares skin the sharpening
+        if (uSkinGuard > 0.0 && k > 0.0) k *= 1.0 - uSkinGuard * skinW(c);
+        c = clamp(c + k * (c - b), 0.0, 1.0);
     }
     if (uMicroK != 0.0) {
         // wider unsharp mask: flattens (or boosts) mid-size detail. Four diagonal taps around the
@@ -927,7 +983,7 @@ void main() {
         m = (m + c) / 5.0;
         c = clamp(c + uMicroK * (c - m), 0.0, 1.0);
     }
-    vec3 col = grade(c);
+    vec3 col = grade(adapt(c, vUv));
 
     if (uBloom > 0.0) {
         // Like VintageEngine: graded highlights, downsampled and blurred wide (earlier passes).

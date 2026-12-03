@@ -27,6 +27,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.SaveLocation
@@ -35,6 +36,8 @@ import com.vintagecam.app.settings.WhiteBalance
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Presets
+import com.vintagecam.filter.Scene
+import com.vintagecam.filter.SceneAnalyzer
 import com.vintagecam.filter.StampColor
 import com.vintagecam.filter.StampFormat
 import com.vintagecam.filter.ToneMatch
@@ -42,6 +45,7 @@ import com.vintagecam.filter.VintageEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.ByteArrayInputStream
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -112,6 +116,18 @@ class VintageCamera(private val context: Context) {
     @Volatile private var refHist: IntArray? = null
     @Volatile private var refTime = 0L
 
+    /** Finds the person in saved photos for the smart look and the flash light. */
+    val subjects = SubjectFinder()
+    /**
+     * The viewfinder's [Scene], from the same small preview frames as the tone reference, eased
+     * from frame to frame. Only touched on analysisExecutor (read by the GL thread via [sceneTarget]).
+     */
+    private var viewScene = Scene.NONE
+    /** The GPU viewfinder to hand [viewScene] to, in SMOOTH mode. */
+    @Volatile private var sceneTarget: GlViewfinder? = null
+    /** Scratch for the small frame the SMOOTH mode's scene is read from. */
+    private var refPx = IntArray(0)
+
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private val developExecutor = Executors.newSingleThreadExecutor()
@@ -152,6 +168,7 @@ class VintageCamera(private val context: Context) {
                 reference = null
                 refHist = null
                 _lcdFrame.value = null
+                sceneTarget = if (mode == ViewfinderMode.SMOOTH) glView else null
 
                 val useCases = mutableListOf<UseCase>()
                 if (mode == ViewfinderMode.SMOOTH && glView != null) {
@@ -207,6 +224,7 @@ class VintageCamera(private val context: Context) {
                     _zoom.value = ZoomInfo(z.zoomRatio, z.minZoomRatio, z.maxZoomRatio)
                 }
                 c.flashMode = if (cam.cameraInfo.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF
+                updateRealFlash()
                 applyEv()
                 applyInterop()
                 _lowLightSupported.value = runCatching { cam.cameraInfo.isLowLightBoostSupported }.getOrDefault(false)
@@ -267,6 +285,17 @@ class VintageCamera(private val context: Context) {
     fun setFlash(mode: Int) {
         flashMode = mode
         capture?.flashMode = if (hasFlashUnit) mode else ImageCapture.FLASH_MODE_OFF
+        updateRealFlash()
+    }
+
+    /**
+     * Whether the real flash will light the next photo for sure: then the viewfinder shows no
+     * simulated flash. (On AUTO the photo's EXIF decides afterwards.)
+     */
+    @Volatile private var realFlashOn = false
+
+    private fun updateRealFlash() {
+        realFlashOn = !isFront && hasFlashUnit && flashMode == ImageCapture.FLASH_MODE_ON
     }
 
     fun setZoom(ratio: Float) {
@@ -435,10 +464,11 @@ class VintageCamera(private val context: Context) {
                 ToneMatch.accumulate(px, w * h, 3, hist)
                 refHist = hist
                 refTime = System.currentTimeMillis()
+                updateViewScene(px, w, h)
             }
 
             val degrees = image.imageInfo.rotationDegrees
-            VintageEngine.process(px, w, h, look, frameNo++, parallel = true)
+            VintageEngine.process(px, w, h, look, frameNo++, parallel = true, scene = viewScene)
             val dw = VintageEngine.rotate(px, w, h, degrees, isFront, rotated)
             val dh = (w * h) / dw
             stamp?.let { DateStamp.draw(rotated, dw, dh, it.text(), it.color) }
@@ -470,14 +500,23 @@ class VintageCamera(private val context: Context) {
             val pixelStride = plane.pixelStride
             val buf = plane.buffer
             val hist = IntArray(3 * ToneMatch.BINS)
+            // every other pixel, also kept as a small frame for the scene
+            val sw = (w + 1) / 2
+            val sh = (h + 1) / 2
+            if (refPx.size != sw * sh) refPx = IntArray(sw * sh)
+            var o = 0
             var y = 0
             while (y < h) {
                 var i = y * rowStride
                 var x = 0
                 while (x < w) {
-                    hist[buf.get(i).toInt() and 0xff]++
-                    hist[ToneMatch.BINS + (buf.get(i + 1).toInt() and 0xff)]++
-                    hist[2 * ToneMatch.BINS + (buf.get(i + 2).toInt() and 0xff)]++
+                    val r = buf.get(i).toInt() and 0xff
+                    val g = buf.get(i + 1).toInt() and 0xff
+                    val b = buf.get(i + 2).toInt() and 0xff
+                    hist[r]++
+                    hist[ToneMatch.BINS + g]++
+                    hist[2 * ToneMatch.BINS + b]++
+                    refPx[o++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
                     i += pixelStride * 2
                     x += 2
                 }
@@ -485,11 +524,29 @@ class VintageCamera(private val context: Context) {
             }
             refHist = hist
             refTime = System.currentTimeMillis()
+            updateViewScene(refPx, sw, sh)
         } catch (t: Throwable) {
             Log.w(TAG, "reference frame failed", t)
         } finally {
             image.close()
         }
+    }
+
+    /**
+     * Works out the viewfinder's [Scene] from a small preview frame (sensor orientation: the
+     * viewfinder's subject is centred, so that doesn't matter). The fitted highlight level is
+     * eased over a few frames so the picture doesn't pump when someone walks through.
+     */
+    private fun updateViewScene(px: IntArray, w: Int, h: Int) {
+        val lk = look
+        val fresh = runCatching { SceneAnalyzer.analyze(px, w, h, lk, flashFired = realFlashOn) }
+            .onFailure { Log.w(TAG, "scene failed", it) }
+            .getOrDefault(Scene.NONE)
+        val prev = viewScene
+        val next = if (prev === Scene.NONE || fresh === Scene.NONE) fresh
+        else SceneAnalyzer.withTop(lk, fresh, prev.top + (fresh.top - prev.top) * SCENE_EASE)
+        viewScene = next
+        sceneTarget?.scene = next
     }
 
     /** RGB histogram of a full-size still, sampled on a grid of roughly 300×225 points. */
@@ -550,9 +607,12 @@ class VintageCamera(private val context: Context) {
                     image.close()
                 }
                 mainExecutor.execute(onCaptured)
+                // the photo's own EXIF knows whether the real flash fired (it decides on AUTO)
+                val flashFired = frame.flashFired ?: flashMayFire
 
                 // Quick look: a subsampled decode is a fraction of the work of the full photo.
                 var tone: IntArray? = null
+                var scene: Scene? = null
                 try {
                     val small = frame.decodePreview(PREVIEW_DECODE_SIDE)
                     val ref = refHist
@@ -565,7 +625,10 @@ class VintageCamera(private val context: Context) {
                     val prepared = PhotoDeveloper.prepare(
                         small, frame.rotation, mirror, min(PREVIEW_LONG_SIDE, out.longSide), out.ratio,
                     )
-                    val preview = PhotoDeveloper.render(prepared, look, stamp, tone)
+                    // person mask and highlights, worked out once here and reused for the full photo
+                    val sc = PhotoDeveloper.sceneOf(prepared, look, tone, subjects, flashFired)
+                    scene = sc
+                    val preview = PhotoDeveloper.render(prepared, look, stamp, tone, sc)
                     mainExecutor.execute { onPreview(preview) }
                 } catch (t: Throwable) {
                     // Not fatal: the thumbnail then appears when the photo is saved.
@@ -573,12 +636,14 @@ class VintageCamera(private val context: Context) {
                 }
 
                 val toneCurves = tone
+                val previewScene = scene
                 developExecutor.execute {
                     try {
                         val full = frame.decodeFull(out.longSide)
                         val prepared = PhotoDeveloper.prepare(full, frame.rotation, mirror, out.longSide, out.ratio)
+                        val sc = previewScene ?: PhotoDeveloper.sceneOf(prepared, look, toneCurves, subjects, flashFired)
                         val shot = PhotoDeveloper.develop(
-                            context, prepared, look, stamp, out.jpegQuality, out.folder, tone = toneCurves,
+                            context, prepared, look, stamp, out.jpegQuality, out.folder, tone = toneCurves, scene = sc,
                         )
                         mainExecutor.execute { onSaved(shot) }
                     } catch (t: Throwable) {
@@ -623,6 +688,11 @@ class VintageCamera(private val context: Context) {
         private val decoded: Bitmap?,
         val rotation: Int,
     ) {
+        /** Whether the real flash fired, from the JPEG's EXIF; null if unknown. */
+        val flashFired: Boolean? = jpeg?.let { bytes ->
+            runCatching { PhotoDeveloper.flashFired(ExifInterface(ByteArrayInputStream(bytes))) }.getOrNull()
+        }
+
         private val longSide: Int = if (jpeg != null) {
             val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, o)
@@ -677,6 +747,8 @@ class VintageCamera(private val context: Context) {
         analysis?.clearAnalyzer()
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
+        // queued behind the photos still being developed, which may need it
+        developExecutor.execute { subjects.close() }
         developExecutor.shutdown()
     }
 
@@ -688,5 +760,7 @@ class VintageCamera(private val context: Context) {
         const val PREVIEW_LONG_SIDE = 1440
         /** How often the tone reference is refreshed from the preview stream. */
         const val REF_INTERVAL_MS = 150L
+        /** Share of the way the viewfinder's fitted highlight level moves toward a new frame's. */
+        const val SCENE_EASE = 0.35f
     }
 }

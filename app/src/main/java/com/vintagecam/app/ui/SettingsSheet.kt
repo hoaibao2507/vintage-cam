@@ -159,6 +159,9 @@ fun SettingsSheet(
                         Text("Mềm", style = hint())
                     }
                     Hint("Cộng thêm vào độ nét riêng của từng tông: CYBER vốn sắc hơn, MEMORY vốn mềm hơn.", top = 2)
+                    Gap()
+                    SwitchRow("Look thông minh", s.smart) { v -> store.update { it.copy(smart = v) } }
+                    Hint("Tự nhận ra người trong ảnh: giữ da mặt không bị cháy sáng và không làm nét quá tay trên da.")
                 }
 
                 Header("Hiệu ứng và khung ngắm")

@@ -73,6 +73,8 @@ data class AppSettings(
     val saveTo: SaveLocation = SaveLocation.CAMERA,
     /** Brighter viewfinder in the dark, on phones whose camera offers it (Android 15+). */
     val lowLight: Boolean = false,
+    /** Smart look ([Look.smart]): adapts each photo to the faces in it. */
+    val smart: Boolean = true,
 ) {
     fun intensityFor(id: String): Float = intensities[id] ?: 1f
 
@@ -83,6 +85,7 @@ data class AppSettings(
         vignette = vignette,
         glow = glow,
         softness = softness,
+        smart = smart,
     )
 }
 
@@ -141,6 +144,7 @@ class SettingsStore(context: Context) {
             ev = prefs.getFloat("ev", d.ev),
             saveTo = enumOr("saveTo", d.saveTo),
             lowLight = prefs.getBoolean("lowLight", d.lowLight),
+            smart = prefs.getBoolean("smart", d.smart),
         )
     }
 
@@ -169,6 +173,7 @@ class SettingsStore(context: Context) {
             putFloat("ev", s.ev)
             putString("saveTo", s.saveTo.name)
             putBoolean("lowLight", s.lowLight)
+            putBoolean("smart", s.smart)
         }.apply()
     }
 

@@ -13,6 +13,8 @@ import androidx.exifinterface.media.ExifInterface
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
+import com.vintagecam.filter.Scene
+import com.vintagecam.filter.SceneAnalyzer
 import com.vintagecam.filter.StampColor
 import com.vintagecam.filter.ToneMatch
 import com.vintagecam.filter.VintageEngine
@@ -33,6 +35,8 @@ object PhotoDeveloper {
 
     private const val TAG = "PhotoDeveloper"
     private const val THUMB_SIZE = 240
+    /** Long side of the copy the scene statistics are read from. */
+    private const val SCENE_SIDE = 480
 
     /**
      * Orients, downscales (long side ≤ [longSide]) and centre-crops to [ratio] (null = keep), in
@@ -83,6 +87,37 @@ object PhotoDeveloper {
     }
 
     /**
+     * Works out the [Scene] of a prepared (upright, cropped) picture, which is not consumed: the
+     * person mask from [subjects], then the skin highlights of its tone-matched pixels. Its
+     * geometry is relative to the picture, so the scene of the quick preview serves the full
+     * photo too. [flashFired]: the real flash lit it, so no simulated flash on top.
+     */
+    fun sceneOf(
+        bitmap: Bitmap,
+        look: Look,
+        tone: IntArray?,
+        subjects: SubjectFinder?,
+        flashFired: Boolean,
+    ): Scene {
+        if (!look.smart && (flashFired || look.flashAmount <= 0f)) return Scene.NONE
+        val mask = subjects?.find(bitmap)
+        // the statistics are sampled sparsely anyway: a small copy is plenty
+        val s = min(1f, SCENE_SIDE.toFloat() / max(bitmap.width, bitmap.height))
+        val small = if (s < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap, max(1, (bitmap.width * s).roundToInt()), max(1, (bitmap.height * s).roundToInt()), true,
+            )
+        } else bitmap
+        val w = small.width
+        val h = small.height
+        val px = IntArray(w * h)
+        small.getPixels(px, 0, w, 0, 0, w, h)
+        if (small !== bitmap) small.recycle()
+        tone?.let { ToneMatch.apply(px, it) }
+        return SceneAnalyzer.analyze(px, w, h, look, mask, flashFired)
+    }
+
+    /**
      * Applies the look (and the date stamp) to [bitmap], which is consumed (recycled).
      * Grain, softness and glow scale with the image size, so a small render looks like the photo.
      */
@@ -92,6 +127,8 @@ object PhotoDeveloper {
         stamp: Pair<String, StampColor>?,
         /** Curves from [ToneMatch.build] that bring the still in line with the preview. */
         tone: IntArray? = null,
+        /** What the picture adapts to, from [sceneOf]. */
+        scene: Scene = Scene.NONE,
     ): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
@@ -101,7 +138,7 @@ object PhotoDeveloper {
 
         tone?.let { ToneMatch.apply(px, it) }
 
-        VintageEngine.process(px, w, h, look, seed = System.nanoTime().toInt(), parallel = true)
+        VintageEngine.process(px, w, h, look, seed = System.nanoTime().toInt(), parallel = true, scene = scene)
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }
 
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
@@ -118,8 +155,9 @@ object PhotoDeveloper {
         tone: IntArray? = null,
         /** When the picture was really taken: goes into EXIF and the gallery's "date taken". */
         taken: LocalDateTime = LocalDateTime.now(),
+        scene: Scene = Scene.NONE,
     ): VintageCamera.Shot {
-        val out = render(bitmap, look, stamp, tone)
+        val out = render(bitmap, look, stamp, tone, scene)
         val w = out.width
         val h = out.height
         val uri = save(context, out, jpegQuality, folder, prefix, taken)
@@ -138,6 +176,7 @@ object PhotoDeveloper {
         longSide: Int,
         jpegQuality: Int,
         folder: String,
+        subjects: SubjectFinder? = null,
     ): VintageCamera.Shot {
         val resolver = context.contentResolver
         // ImageDecoder applies the EXIF orientation for us.
@@ -154,15 +193,24 @@ object PhotoDeveloper {
         // The original's real time: stamped on the picture (unless the user picked a custom date)
         // and kept in the saved file's EXIF, so the copy sorts next to the original in any gallery.
         val original = exifDateTime(context, uri)
+        val scene = sceneOf(argb, look, null, subjects, flashFired = exifFlashFired(context, uri))
         val stampPair = stamp?.let { st ->
             val day = if (st.date == null) original?.toLocalDate() else null
             st.text(day ?: LocalDate.now()) to st.color
         }
         return develop(
             context, argb, look, stampPair, jpegQuality, folder,
-            prefix = "VC_EDIT", taken = original ?: LocalDateTime.now(),
+            prefix = "VC_EDIT", taken = original ?: LocalDateTime.now(), scene = scene,
         )
     }
+
+    /** Whether the photo's EXIF says the flash fired. */
+    private fun exifFlashFired(context: Context, uri: Uri): Boolean = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input -> flashFired(ExifInterface(input)) } ?: false
+    }.getOrDefault(false)
+
+    /** Bit 0 of the EXIF Flash tag: the flash fired. */
+    fun flashFired(exif: ExifInterface): Boolean = exif.getAttributeInt(ExifInterface.TAG_FLASH, 0) and 1 != 0
 
     private val EXIF_TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss", Locale.US)
 

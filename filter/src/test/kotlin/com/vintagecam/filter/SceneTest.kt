@@ -1,0 +1,166 @@
+package com.vintagecam.filter
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+
+/** The smart look and the simulated flash ([Scene], [SceneAnalyzer]). */
+class SceneTest {
+
+    @Test
+    fun skinDetectorFindsSkinOnly() {
+        // light, medium and dark skin
+        assertTrue(Scene.skin(0.89f, 0.64f, 0.49f) > 0.9f)
+        assertTrue(Scene.skin(0.76f, 0.53f, 0.40f) > 0.9f)
+        assertTrue(Scene.skin(0.45f, 0.30f, 0.22f) > 0.5f)
+        // sky, foliage, grey, pure red, deep shadow
+        assertEquals(0f, Scene.skin(0.45f, 0.66f, 0.85f), 0f)
+        assertEquals(0f, Scene.skin(0.30f, 0.55f, 0.20f), 0f)
+        assertEquals(0f, Scene.skin(0.5f, 0.5f, 0.5f), 0f)
+        assertTrue(Scene.skin(0.85f, 0.10f, 0.12f) < 0.05f)
+        assertTrue(Scene.skin(0.08f, 0.05f, 0.04f) < 0.05f)
+    }
+
+    @Test
+    fun shoulderIsSmoothAndMonotonic() {
+        val knee = 0.7f; val a = 2f
+        assertEquals(0.5f, Scene.shoulder(0.5f, knee, a), 0f)
+        // same slope as the identity right at the knee
+        val e = 1e-3f
+        assertEquals(1f, (Scene.shoulder(knee + e, knee, a) - knee) / e, 0.01f)
+        var prev = 0f
+        for (i in 0..300) {
+            val v = i / 200f
+            val s = Scene.shoulder(v, knee, a)
+            assertTrue(s >= prev && s <= v + 1e-6f)
+            prev = s
+        }
+    }
+
+    @Test
+    fun clipLevelReadsTheLook() {
+        // exposure above 1 and a white point below 1 clip early
+        assertTrue(Presets.FLASH.clipLevel < 0.9f)
+        assertTrue(Presets.IXUS.clipLevel < 1f)
+        assertEquals(1f, Preset(id = "id", name = "ID", lut = Lut3D.identity(17)).clipLevel, 0f)
+    }
+
+    @Test
+    fun plainLookWithoutFlashNeedsNoScene() {
+        val px = flat(64, 48, 0xff808080.toInt())
+        assertSame(Scene.NONE, SceneAnalyzer.analyze(px, 64, 48, Look(Presets.IXUS, smart = false)))
+        // the real flash fired: no simulated flash on top
+        assertSame(Scene.NONE, SceneAnalyzer.analyze(px, 64, 48, Look(Presets.FLASH, smart = false), flashFired = true))
+    }
+
+    @Test
+    fun brightFaceKeepsItsGradation() {
+        // a mid-grey room with a brightly lit face in the middle: two skin tones the camera kept,
+        // but the look's exposure and warm balance push past its white
+        val w = 200; val h = 200
+        val px = flat(w, h, 0xff707070.toInt())
+        val light = rgb(0.90f, 0.72f, 0.60f)
+        val lighter = rgb(0.96f, 0.77f, 0.64f)
+        for (y in 70 until 130) for (x in 70 until 130) px[y * w + x] = if (x < 100) light else lighter
+        val look = Look(Presets.FRESH)
+        val scene = SceneAnalyzer.analyze(px, w, h, look)
+        assertTrue("shoulder fitted", scene.shoulder > 0f)
+
+        val plain = px.copyOf()
+        VintageEngine.process(plain, w, h, look.copy(grain = false), seed = 1, parallel = false)
+        val smart = px.copyOf()
+        VintageEngine.process(smart, w, h, look.copy(grain = false), seed = 1, parallel = false, scene = scene)
+
+        fun red(p: IntArray, x: Int) = (p[100 * w + x] shr 16) and 0xff
+        fun green(p: IntArray, x: Int) = (p[100 * w + x] shr 8) and 0xff
+        // without the scene the red of both tones clips; with it, it stays below white and apart
+        println("face red plain ${red(plain, 90)}/${red(plain, 110)} smart ${red(smart, 90)}/${red(smart, 110)}, " +
+            "green plain ${green(plain, 90)}/${green(plain, 110)} smart ${green(smart, 90)}/${green(smart, 110)}")
+        assertEquals(red(plain, 90), red(plain, 110))
+        assertTrue(red(smart, 110) < red(plain, 110))
+        assertTrue(red(smart, 110) - red(smart, 90) >= 4)
+        // the grey room is below the knee: untouched
+        assertEquals(plain[10 * w + 10], smart[10 * w + 10])
+    }
+
+    @Test
+    fun flashLightsTheSubjectAndDropsTheBackground() {
+        val w = 300; val h = 200
+        val px = flat(w, h, 0xff606060.toInt())
+        val look = Look(Presets.FLASH, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look)
+        assertTrue(scene.flash > 0.99f)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        val ref = px.copyOf()
+        VintageEngine.process(ref, w, h, look, seed = 1, parallel = false)
+        fun g(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 8) and 0xff
+        // centre lifted, corners darker than the look alone
+        assertTrue(g(out, 150, 100) > g(ref, 150, 100))
+        assertTrue(g(out, 5, 5) < g(ref, 5, 5) - 10)
+        // and darker still the further from the subject
+        assertTrue(g(out, 5, 100) < g(out, 90, 100))
+    }
+
+    @Test
+    fun personMaskMovesTheFlash() {
+        val w = 300; val h = 200
+        val px = flat(w, h, 0xff606060.toInt())
+        // a person on the left third
+        val mask = SubjectMask(30, 20, FloatArray(600) { i -> if (i % 30 < 10) 1f else 0f })
+        val look = Look(Presets.FLASH, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        assertTrue("subject centre ${scene.subjectX}", scene.subjectX < 0.25f)
+        VintageEngine.process(px, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(x: Int, y: Int) = (px[y * w + x] shr 8) and 0xff
+        // the person is lit, the empty centre and right fall into the background
+        assertTrue(g(50, 100) > g(150, 100) + 15)
+        assertTrue(g(150, 100) > g(290, 100))
+        // a mask with nobody in it falls back to the centred subject
+        val empty = SceneAnalyzer.analyze(flat(w, h, 0xff606060.toInt()), w, h, look, SubjectMask(4, 4, FloatArray(16)))
+        assertEquals(0.5f, empty.subjectX, 0f)
+        assertTrue(empty.mask == null)
+    }
+
+    @Test
+    fun skinGuardSharpensSkinLess() {
+        val w = 200; val h = 100
+        // the same fine texture, in skin colours on the left and in greys on the right
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val hi = ((x / 2 + y / 2) % 2 == 0)
+            if (x < 100) rgb(if (hi) 0.86f else 0.78f, if (hi) 0.62f else 0.55f, if (hi) 0.48f else 0.42f)
+            else rgb(if (hi) 0.62f else 0.55f, if (hi) 0.62f else 0.55f, if (hi) 0.62f else 0.55f)
+        }
+        // a sharp base (it sharpens) and otherwise neutral, so the colours stay comparable
+        val p = Preset(id = "s", name = "S", softness = 0.2f)
+        val look = Look(p, grain = false, vignette = false, glow = false)
+        val guarded = px.copyOf()
+        VintageEngine.process(guarded, w, h, look, 1, false, Scene(skinGuard = 1f))
+        val plain = px.copyOf()
+        VintageEngine.process(plain, w, h, look, 1, false)
+        fun spread(p: IntArray, x0: Int): Int {
+            var s = 0
+            for (y in 30 until 70) for (x in x0 until x0 + 40) s += abs(((p[y * w + x] shr 8) and 0xff) - ((p[y * w + x + 1] shr 8) and 0xff))
+            return s
+        }
+        // skin: much less extra contrast than without the guard; grey: the same
+        assertTrue(spread(guarded, 30) < spread(plain, 30) * 0.8f)
+        assertEquals(spread(plain, 130), spread(guarded, 130))
+    }
+
+    @Test
+    fun maskSamplesBilinearly() {
+        val m = SubjectMask(2, 1, floatArrayOf(0f, 1f))
+        assertEquals(0f, m.sample(0f, 0.5f), 1e-6f)
+        assertEquals(0.5f, m.sample(0.5f, 0.5f), 1e-6f)
+        assertEquals(1f, m.sample(1f, 0.5f), 1e-6f)
+        assertEquals(0.5f, m.coverage, 1e-6f)
+    }
+
+    private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
+
+    private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)
+}
