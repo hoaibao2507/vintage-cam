@@ -1,9 +1,8 @@
 package com.vintagecam.app.ui
 
 import androidx.compose.ui.graphics.Color
-import com.vintagecam.filter.Look
+import com.vintagecam.filter.ColorGrade
 import com.vintagecam.filter.Preset
-import com.vintagecam.filter.VintageEngine
 
 /**
  * A preset's character in three colours: skin, sky and foliage run through its colour pipeline.
@@ -15,12 +14,17 @@ object PresetSwatch {
 
     fun of(p: Preset): List<Color> = synchronized(cache) {
         cache.getOrPut(p.id + "@" + System.identityHashCode(p)) {
-            val px = SAMPLES.copyOf()
-            runCatching {
-                // Neutral softness (no blur, whatever the preset's own base) and no grain/vignette/glow: colour only.
-                VintageEngine.process(px, px.size, 1, Look(p, 1f, grain = false, vignette = false, glow = false, softness = Look.DEFAULT_SOFTNESS + 0.44f - p.softness), 0, parallel = false)
+            // Colour only, straight through the pipeline: no LUT bake on the UI thread.
+            val out = FloatArray(3)
+            val tmp = FloatArray(3)
+            SAMPLES.map { c ->
+                val r = ((c shr 16) and 0xff) / 255f
+                val g = ((c shr 8) and 0xff) / 255f
+                val b = (c and 0xff) / 255f
+                val lut = p.lut
+                if (lut != null) lut.sample(r, g, b, out) else ColorGrade.apply(p, r, g, b, out, tmp)
+                Color(out[0].coerceIn(0f, 1f), out[1].coerceIn(0f, 1f), out[2].coerceIn(0f, 1f))
             }
-            px.map { Color(it or 0xFF000000.toInt()) }
         }
     }
 

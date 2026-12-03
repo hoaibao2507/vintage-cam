@@ -34,6 +34,7 @@ import com.vintagecam.app.ui.OnAccent
 import com.vintagecam.app.ui.PermissionScreen
 import com.vintagecam.app.ui.Silver
 import com.vintagecam.app.ui.Surface as UiSurface
+import com.vintagecam.filter.Presets
 import kotlinx.coroutines.flow.MutableSharedFlow
 
 class MainActivity : ComponentActivity() {
@@ -62,6 +63,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // bake the looks' colour LUTs in the background, so the first switch to one doesn't stall
+        Presets.warmUp()
         // The canvas is near-black: light status and navigation icons, or the clock vanishes into it.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),

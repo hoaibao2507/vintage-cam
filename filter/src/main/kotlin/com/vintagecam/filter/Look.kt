@@ -26,8 +26,22 @@ data class Look(
      */
     val effectiveSoftness: Float get() = (preset.softness + (softness - DEFAULT_SOFTNESS)).coerceIn(0f, 1f)
 
-    /** Unsharp-mask amount: positive sharpens, negative blends toward the blurred image. */
-    val softK: Float get() = (0.8f - 1.8f * effectiveSoftness).coerceIn(-1f, 0.8f)
+    /** Unsharp-mask amount at the centre: positive sharpens, negative blends toward the blurred image. */
+    val softK: Float get() = kFor(effectiveSoftness)
+
+    /**
+     * Unsharp-mask amount at the corners: the centre plus the lens's edge fall-off
+     * ([Preset.edgeSoftness], scaled by [intensity]). Between the two it follows the squared radius.
+     */
+    val softKEdge: Float get() = kFor((effectiveSoftness + preset.edgeSoftness * intensity).coerceIn(0f, 1f))
+
+    private fun kFor(s: Float): Float = (0.8f - 1.8f * s).coerceIn(-1f, 0.8f)
+
+    /** Lateral chromatic aberration (relative scale of the blue image), scaled by [intensity]. */
+    val aberration: Float get() = preset.aberration * intensity
+
+    /** Grain clump size in pixels for an image whose long side is [longSide]. */
+    fun grainCell(longSide: Int): Float = preset.grainSize * longSide / VintageEngine.REFERENCE_SIZE
 
     /** Blur radius in pixels for an image whose long side is [longSide]. */
     fun softRadius(longSide: Int): Float = longSide * (0.0005f + 0.0013f * effectiveSoftness)

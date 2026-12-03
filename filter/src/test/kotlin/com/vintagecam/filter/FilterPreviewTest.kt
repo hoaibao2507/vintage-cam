@@ -38,7 +38,8 @@ class FilterPreviewTest {
     fun zeroIntensityWithNeutralOpticsKeepsPixels() {
         val px = gradient(64, 48)
         val out = px.copyOf()
-        val look = Look(Presets.FLASH, intensity = 0f, softness = 0.8f / 1.8f)
+        // the user's slider set so that FLASH's own base sharpness comes out neutral
+        val look = Look(Presets.FLASH, intensity = 0f, softness = 0.8f / 1.8f - (Presets.FLASH.softness - Look.DEFAULT_SOFTNESS))
         VintageEngine.process(out, 64, 48, look, seed = 1, parallel = false)
         assertMaxDiff(px, out, 1)
     }
@@ -51,6 +52,121 @@ class FilterPreviewTest {
         val look = Look(preset, grain = false, vignette = false, glow = false, softness = 0.8f / 1.8f)
         VintageEngine.process(out, 64, 48, look, seed = 1, parallel = false)
         assertMaxDiff(px, out, 1)
+    }
+
+    @Test
+    fun bakedLutMatchesThePipeline() {
+        val exact = FloatArray(3); val baked = FloatArray(3)
+        for (p in Presets.ALL) {
+            val rnd = java.util.Random(5)
+            val n = 4000
+            val d = FloatArray(3 * n)
+            for (i in 0 until n) {
+                val r = rnd.nextFloat(); val g = rnd.nextFloat(); val b = rnd.nextFloat()
+                ColorGrade.apply(p, r, g, b, exact)
+                p.grade.sample(r, g, b, baked)
+                for (c in 0 until 3) d[i * 3 + c] = abs(exact[c].coerceIn(0f, 1f) - baked[c]) * 255f
+            }
+            d.sort()
+            val p99 = d[(d.size * 0.99).toInt()]
+            println("${p.name}: LUT vs exact, p99 ${"%.2f".format(p99)}, max ${"%.1f".format(d.last())} levels")
+            // invisible almost everywhere; the few larger errors sit on clipped corners of the cube
+            assertTrue("${p.name} p99 $p99", p99 < 2f)
+            assertTrue("${p.name} max ${d.last()}", d.last() < 16f)
+        }
+    }
+
+    @Test
+    fun neutralHueTuneRoundTrips() {
+        val rnd = java.util.Random(9)
+        val c = FloatArray(3); val tmp = FloatArray(3)
+        repeat(2000) {
+            val r = rnd.nextFloat() * 1.2f - 0.05f; val g = rnd.nextFloat(); val b = rnd.nextFloat()
+            c[0] = r; c[1] = g; c[2] = b
+            ColorGrade.tune(HueTune.NONE, c, tmp)
+            assertEquals(r, c[0], 1e-3f); assertEquals(g, c[1], 1e-3f); assertEquals(b, c[2], 1e-3f)
+        }
+    }
+
+    @Test
+    fun hueBandOnlyMovesItsOwnColours() {
+        val tune = HueTune(green = HueBand(hue = 20f, sat = -0.5f, lum = -0.2f))
+        val tmp = FloatArray(3)
+        fun run(r: Float, g: Float, b: Float) = floatArrayOf(r, g, b).also { ColorGrade.tune(tune, it, tmp) }
+        fun moved(a: FloatArray, r: Float, g: Float, b: Float) = max(abs(a[0] - r), max(abs(a[1] - g), abs(a[2] - b)))
+        // foliage changes a lot
+        assertTrue(moved(run(0.30f, 0.55f, 0.20f), 0.30f, 0.55f, 0.20f) > 0.05f)
+        // skin, sky, red and grey stay put
+        assertTrue(moved(run(0.89f, 0.64f, 0.49f), 0.89f, 0.64f, 0.49f) < 0.004f)
+        assertTrue(moved(run(0.45f, 0.66f, 0.85f), 0.45f, 0.66f, 0.85f) < 0.004f)
+        assertTrue(moved(run(0.85f, 0.10f, 0.12f), 0.85f, 0.10f, 0.12f) < 0.004f)
+        assertTrue(moved(run(0.50f, 0.50f, 0.50f), 0.50f, 0.50f, 0.50f) < 1e-4f)
+    }
+
+    @Test
+    fun moreChromaStaysInGamut() {
+        val tune = HueTune(red = HueBand(sat = 0.8f), orange = HueBand(sat = 0.8f))
+        val c = floatArrayOf(0.95f, 0.25f, 0.15f)
+        ColorGrade.tune(tune, c, FloatArray(3))
+        for (v in c) assertTrue("channel $v", v in -0.002f..1.002f)
+        // ...and keeps the hue: red stays the strongest channel, blue the weakest
+        assertTrue(c[0] > c[1] && c[1] >= c[2] - 0.01f)
+    }
+
+    @Test
+    fun aberrationFringesOnlyTowardTheCorners() {
+        val w = 401; val h = 301
+        // a grid of white lines on black: contrasty edges everywhere
+        fun grid() = IntArray(w * h) { i -> if ((i % w) % 40 < 3 || (i / w) % 40 < 3) -1 else 0xff000000.toInt() }
+        val px = grid()
+        VintageEngine.Aberration.apply(px, w, h, 0.01f, parallel = false)
+        val src = grid()
+        fun diff(x0: Int, y0: Int, r: Int): Int {
+            var d = 0
+            for (y in y0 - r..y0 + r) for (x in x0 - r..x0 + r) {
+                val i = y * w + x
+                d += abs(((px[i] shr 16) and 0xff) - ((src[i] shr 16) and 0xff)) + abs((px[i] and 0xff) - (src[i] and 0xff))
+                // green is never touched
+                assertEquals((src[i] shr 8) and 0xff, (px[i] shr 8) and 0xff)
+            }
+            return d
+        }
+        // the shift grows with the distance from the centre: nothing to speak of there, wide in the corner
+        val centre = diff(200, 150, 15)
+        val corner = diff(380, 280, 15)
+        assertTrue("centre $centre corner $corner", corner > 10 * centre && corner > 2000)
+    }
+
+    @Test
+    fun edgeSoftnessBlursTheCornersMoreThanTheCentre() {
+        val w = 400; val h = 400
+        fun texture() = IntArray(w * h) { i ->
+            val v = if (((i % w) / 2 + (i / w) / 2) % 2 == 0) 60 else 200
+            (0xff shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        val p = Preset(id = "e", name = "E", edgeSoftness = 0.5f)
+        val px = texture()
+        VintageEngine.process(px, w, h, Look(p, grain = false, vignette = false, glow = false, softness = 0.8f / 1.8f), 1, parallel = false)
+        fun spread(x0: Int, y0: Int): Int {
+            var s = 0
+            for (y in y0 until y0 + 20) for (x in x0 until x0 + 20) s += abs((px[y * w + x] and 0xff) - (px[y * w + x + 1] and 0xff))
+            return s
+        }
+        // the centre keeps its contrast, the corner loses much of it
+        assertTrue(spread(190, 190) > 2 * spread(5, 5))
+    }
+
+    @Test
+    fun clumpedGrainIsSmoothBetweenNeighbours() {
+        // per-pixel noise changes from one pixel to the next; clumps of ~3 px barely do
+        var step = 0f; var spread = 0f
+        for (x in 0 until 2000) {
+            val a = VintageEngine.valueNoise(x / 3f, 7.5f, 11)
+            val b = VintageEngine.valueNoise((x + 1) / 3f, 7.5f, 11)
+            step += abs(a - b); spread += abs(a)
+        }
+        assertTrue("step $step vs spread $spread", step < spread * 0.6f)
+        assertTrue(spread / 2000 > 0.1f)
     }
 
     @Test

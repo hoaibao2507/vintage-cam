@@ -17,7 +17,6 @@ import androidx.core.content.ContextCompat
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Lut3D
-import com.vintagecam.filter.Preset
 import com.vintagecam.filter.StampColor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -126,7 +125,6 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
     private inner class VfRenderer : Renderer {
         private var program = 0
-        private var curveTex = 0
         private var lutTex = 0
         private var stampTex = 0
         private var current: CamSurface? = null
@@ -135,7 +133,6 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var viewH = 1
         private val texMatrix = FloatArray(16)
         private val uvToTex = FloatArray(16)
-        private var uploadedCurve: Preset? = null
         private var uploadedLut: Lut3D? = null
         private var uploadedStamp: Any? = null
         private var frame = 0
@@ -172,7 +169,6 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             try {
                 // A new EGL context: everything from a previous one is gone.
                 current = null
-                uploadedCurve = null
                 uploadedLut = null
                 uploadedStamp = null
                 loc.clear()
@@ -198,9 +194,9 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                     bStep = GLES20.glGetUniformLocation(blurProgram, "uStep")
                     bK = GLES20.glGetUniformLocation(blurProgram, "uK")
                 }
-                val ids = IntArray(3)
-                GLES20.glGenTextures(3, ids, 0)
-                curveTex = ids[0]; lutTex = ids[1]; stampTex = ids[2]
+                val ids = IntArray(2)
+                GLES20.glGenTextures(2, ids, 0)
+                lutTex = ids[0]; stampTex = ids[1]
                 uploadLut(Lut3D.identity(2))
                 pending?.let { pending = null; fulfill(it) }
             } catch (t: Throwable) {
@@ -291,12 +287,9 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         private fun draw(cs: CamSurface, lk: Look) {
             val p = lk.preset
-            if (uploadedCurve !== p) {
-                uploadCurve(p.curve)
-                uploadedCurve = p
-            }
-            val lut = p.lut
-            if (lut != null && uploadedLut !== lut) {
+            // the preset's whole colour pipeline (or an imported LUT), baked into one 3D LUT
+            val lut = p.grade
+            if (uploadedLut !== lut) {
                 uploadLut(lut)
                 uploadedLut = lut
             }
@@ -346,6 +339,9 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val q = quality
             val longSide = max(viewW, viewH)
             val softK = if (q >= 1) 0f else lk.softK.let { if (abs(it) > 0.02f) it else 0f }
+            val softKEdge = if (q >= 1) 0f else lk.softKEdge.let { if (abs(it) > 0.02f) it else 0f }
+            // the lens's colour fringes: two extra taps, dropped only when the phone is hot
+            val ca = if (q >= 2) 0f else lk.aberration
             val blurPx = lk.softRadius(longSide) * 0.7f
             val blurX = step(blurPx / viewW, 0f)
             val blurY = step(0f, blurPx / viewH)
@@ -362,9 +358,6 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, cs.tex)
             GLES20.glUniform1i(u("uCam"), 0)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, curveTex)
-            GLES20.glUniform1i(u("uCurve"), 1)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
             GLES20.glBindTexture(GLES30.GL_TEXTURE_3D, lutTex)
             GLES20.glUniform1i(u("uLut"), 2)
@@ -375,25 +368,19 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniformMatrix4fv(u("uTexMatrix"), 1, false, texMatrix, 0)
             GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, uvToTex, 0)
 
-            GLES20.glUniform1i(u("uUseLut"), if (lut != null) 1 else 0)
-            if (lut != null) {
-                GLES20.glUniform1f(u("uLutSize"), lut.size.toFloat())
-                GLES20.glUniform3f(u("uLutMin"), lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
-                GLES20.glUniform3f(
-                    u("uLutScale"),
-                    1f / (lut.domainMax[0] - lut.domainMin[0]),
-                    1f / (lut.domainMax[1] - lut.domainMin[1]),
-                    1f / (lut.domainMax[2] - lut.domainMin[2]),
-                )
-            }
-            GLES20.glUniform1i(u("uMono"), if (p.monochrome) 1 else 0)
-            GLES20.glUniform3f(u("uGain"), p.wb[0] * p.exposure, p.wb[1] * p.exposure, p.wb[2] * p.exposure)
-            GLES30.glUniformMatrix3fv(u("uMixer"), 1, true, p.mixer, 0)
-            GLES20.glUniform1f(u("uSat"), p.saturation)
-            GLES20.glUniform3f(u("uShadowTint"), p.shadowTint[0], p.shadowTint[1], p.shadowTint[2])
-            GLES20.glUniform3f(u("uHighTint"), p.highlightTint[0], p.highlightTint[1], p.highlightTint[2])
+            GLES20.glUniform1f(u("uLutSize"), lut.size.toFloat())
+            GLES20.glUniform3f(u("uLutMin"), lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
+            GLES20.glUniform3f(
+                u("uLutScale"),
+                1f / (lut.domainMax[0] - lut.domainMin[0]),
+                1f / (lut.domainMax[1] - lut.domainMin[1]),
+                1f / (lut.domainMax[2] - lut.domainMin[2]),
+            )
             GLES20.glUniform1f(u("uIntensity"), lk.intensity)
             GLES20.glUniform1f(u("uSoftK"), softK)
+            GLES20.glUniform1f(u("uSoftKEdge"), softKEdge)
+            GLES20.glUniform1f(u("uCa"), ca)
+            GLES20.glUniform1f(u("uGrainCell"), lk.grainCell(longSide))
             GLES20.glUniform1f(u("uMicroK"), microK)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
             GLES20.glUniform2f(u("uMicroY"), microY[0], microY[1])
@@ -588,15 +575,6 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         private fun u(name: String): Int = loc.getOrPut(name) { GLES20.glGetUniformLocation(program, name) }
 
-        private fun uploadCurve(curve: FloatArray) {
-            val buf = ByteBuffer.allocateDirect(curve.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
-            buf.put(curve).position(0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, curveTex)
-            GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
-            GLES30.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES30.GL_R16F, curve.size, 1, 0, GLES30.GL_RED, GLES20.GL_FLOAT, buf)
-            setLinearClamp(GLES20.GL_TEXTURE_2D)
-        }
-
         private fun uploadLut(lut: Lut3D) {
             val buf = ByteBuffer.allocateDirect(lut.data.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
             buf.put(lut.data).position(0)
@@ -724,11 +702,14 @@ in vec2 aPos;
 uniform mat4 uTexMatrix;
 uniform mat4 uUvToTex;
 out vec2 vTex;
+out vec2 vTexC;
 out vec2 vUv;
 void main() {
     vec2 uv = vec2(aPos.x * 0.5 + 0.5, 0.5 - aPos.y * 0.5);
     vUv = uv;
     vTex = (uTexMatrix * uUvToTex * vec4(uv, 0.0, 1.0)).xy;
+    // centre of the picture in texture space: the lens's colour fringes scale around it
+    vTexC = (uTexMatrix * uUvToTex * vec4(0.5, 0.5, 0.0, 1.0)).xy;
     gl_Position = vec4(aPos, 0.0, 1.0);
 }
 """
@@ -739,26 +720,22 @@ void main() {
 precision highp float;
 precision highp sampler3D;
 in vec2 vTex;
+in vec2 vTexC;
 in vec2 vUv;
 out vec4 outColor;
 
 uniform samplerExternalOES uCam;
-uniform sampler2D uCurve;
 uniform sampler3D uLut;
 uniform sampler2D uStamp;
 
-uniform bool uUseLut;
 uniform float uLutSize;
 uniform vec3 uLutMin;
 uniform vec3 uLutScale;
-uniform bool uMono;
-uniform vec3 uGain;
-uniform mat3 uMixer;
-uniform float uSat;
-uniform vec3 uShadowTint;
-uniform vec3 uHighTint;
 uniform float uIntensity;
 uniform float uSoftK;
+uniform float uSoftKEdge;
+uniform float uCa;
+uniform float uGrainCell;
 uniform float uMicroK;
 uniform vec2 uMicroX;
 uniform vec2 uMicroY;
@@ -784,9 +761,6 @@ uniform int uFrostN;
 uniform vec4 uFrostRect[4];
 uniform float uFrostRad[4];
 
-float curve(float x) {
-    return texture(uCurve, vec2(clamp(x, 0.0, 1.0) * (1023.0 / 1024.0) + 0.5 / 1024.0, 0.5)).r;
-}
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 float hash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -794,21 +768,10 @@ float hash(vec2 p) {
     return fract((p3.x + p3.y) * p3.z);
 }
 
+// The preset's colour pipeline, baked into a 3D LUT on the CPU (ColorGrade): one lookup.
 vec3 grade(vec3 c) {
-    vec3 g;
-    if (uUseLut) {
-        vec3 n = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
-        g = texture(uLut, n * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
-    } else {
-        vec3 x = uMixer * (c * uGain);
-        if (uMono) x = vec3(dot(x, vec3(0.30, 0.59, 0.11)));
-        x = vec3(curve(x.r), curve(x.g), curve(x.b));
-        float l = luma(x);
-        if (!uMono) x = vec3(l) + (x - vec3(l)) * uSat;
-        float inv = 1.0 - l;
-        x += uShadowTint * (inv * inv) + uHighTint * (l * l);
-        g = x;
-    }
+    vec3 n = clamp((c - uLutMin) * uLutScale, 0.0, 1.0);
+    vec3 g = texture(uLut, n * ((uLutSize - 1.0) / uLutSize) + 0.5 / uLutSize).rgb;
     return clamp(mix(c, g, uIntensity), 0.0, 1.0);
 }
 
@@ -835,13 +798,22 @@ void main() {
     }
 
     vec3 c = texture(uCam, vTex).rgb;
-    if (uSoftK != 0.0) {
+    vec2 nc = vUv * 2.0 - 1.0;
+    float r2 = dot(nc, nc) * 0.5; // 0 in the centre, 1 in the corners
+    if (uCa != 0.0) {
+        // lateral chromatic aberration: red and blue imaged a little larger than green
+        vec2 d = vTex - vTexC;
+        c.r = texture(uCam, vTexC + d * (1.0 - 0.5 * uCa)).r;
+        c.b = texture(uCam, vTexC + d * (1.0 - uCa)).b;
+    }
+    if (uSoftK != 0.0 || uSoftKEdge != 0.0) {
         vec3 b = texture(uCam, vTex + uBlurX + uBlurY).rgb
                + texture(uCam, vTex + uBlurX - uBlurY).rgb
                + texture(uCam, vTex - uBlurX + uBlurY).rgb
                + texture(uCam, vTex - uBlurX - uBlurY).rgb;
         b = (b + c) / 5.0;
-        c = clamp(c + uSoftK * (c - b), 0.0, 1.0);
+        // a compact lens: crisp in the centre, softer toward the corners
+        c = clamp(c + mix(uSoftK, uSoftKEdge, r2) * (c - b), 0.0, 1.0);
     }
     if (uMicroK != 0.0) {
         // wider unsharp mask, a 3x3 grid of taps: flattens (or boosts) mid-size detail
@@ -862,15 +834,29 @@ void main() {
     }
 
     if (uVignette > 0.0) {
-        vec2 n = vUv * 2.0 - 1.0;
-        float d2 = dot(n, n) * 0.5;
-        col *= 1.0 - uVignette * d2 * (0.4 + 0.6 * d2);
+        col *= 1.0 - uVignette * r2 * (0.4 + 0.6 * r2);
     }
 
     if (uGrain > 0.0) {
         vec2 p = floor(vUv * uViewSize) + uSeed;
         float shadow = 1.0 - luma(col);
-        float n = (hash(p) + hash(p + 17.3) - 1.0) * uGrain * (0.45 + shadow);
+        float g;
+        if (uGrainCell > 1.2) {
+            // film grain: smooth value noise on a lattice of clump-sized cells (as VintageEngine)
+            vec2 q = vUv * uViewSize / uGrainCell;
+            vec2 i = floor(q);
+            vec2 f = fract(q);
+            f = f * f * (3.0 - 2.0 * f);
+            vec2 o = i + uSeed;
+            float a = hash(o) + hash(o + 17.3) - 1.0;
+            float b = hash(o + vec2(1.0, 0.0)) + hash(o + vec2(18.3, 17.3)) - 1.0;
+            float cc = hash(o + vec2(0.0, 1.0)) + hash(o + vec2(17.3, 18.3)) - 1.0;
+            float dd = hash(o + vec2(1.0, 1.0)) + hash(o + 18.3) - 1.0;
+            g = mix(mix(a, b, f.x), mix(cc, dd, f.x), f.y) * 1.35;
+        } else {
+            g = hash(p) + hash(p + 17.3) - 1.0;
+        }
+        float n = g * uGrain * (0.45 + shadow);
         col += n;
         if (uChroma > 0.0) {
             float u3 = hash(p + 41.7) - 0.5;
