@@ -71,6 +71,8 @@ data class AppSettings(
     /** Exposure compensation in EV, -2..+2. */
     val ev: Float = 0f,
     val saveTo: SaveLocation = SaveLocation.CAMERA,
+    /** Brighter viewfinder in the dark, on phones whose camera offers it (Android 15+). */
+    val lowLight: Boolean = false,
 ) {
     fun intensityFor(id: String): Float = intensities[id] ?: 1f
 
@@ -138,6 +140,7 @@ class SettingsStore(context: Context) {
             wb = enumOr("wb", d.wb),
             ev = prefs.getFloat("ev", d.ev),
             saveTo = enumOr("saveTo", d.saveTo),
+            lowLight = prefs.getBoolean("lowLight", d.lowLight),
         )
     }
 
@@ -165,6 +168,7 @@ class SettingsStore(context: Context) {
             putString("wb", s.wb.name)
             putFloat("ev", s.ev)
             putString("saveTo", s.saveTo.name)
+            putBoolean("lowLight", s.lowLight)
         }.apply()
     }
 

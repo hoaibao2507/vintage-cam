@@ -33,21 +33,24 @@ object VintageEngine {
      */
     fun process(px: IntArray, w: Int, h: Int, look: Look, seed: Int, parallel: Boolean) {
         val longSide = max(w, h)
+        // A full-size photo is too big for the per-thread scratch, so each optics step used to
+        // allocate a buffer as big as the photo (48 MB at 12 MP). They now share one.
+        val big = if (w * h > Softness.SCRATCH_MAX) lazy(LazyThreadSafetyMode.NONE) { IntArray(w * h) } else null
         // the lens first: colour fringes, then its sharpness (crisper in the centre than the corners)
         val ca = look.aberration
-        if (abs(ca) * longSide * 0.5f > 0.1f) Aberration.apply(px, w, h, ca, parallel)
+        if (abs(ca) * longSide * 0.5f > 0.1f) Aberration.apply(px, w, h, ca, parallel, big?.value)
         val k = look.softK
         val kEdge = look.softKEdge
         if (abs(k) > 0.02f || abs(kEdge) > 0.02f) {
             val radius = max(1, look.softRadius(longSide).roundToInt())
-            Softness.apply(px, w, h, k, radius, parallel, kEdge)
+            Softness.apply(px, w, h, k, radius, parallel, kEdge, big?.value)
         }
         // wider mask on top: flattens (or boosts) mid-size detail, the micro-contrast of the optics
         val microK = look.microK
         // (not on tiny strips such as the look swatches: there is no mid-size detail to flatten)
         if (abs(microK) > 0.02f && min(w, h) >= 16) {
             val radius = max(1, look.microRadius(longSide).roundToInt())
-            Softness.apply(px, w, h, microK, radius, parallel)
+            Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
         forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, look) }
         val glowAmount = look.glowAmount()
@@ -91,7 +94,7 @@ object VintageEngine {
             val gi = ((c shr 8) and 0xff) * INV255
             val bi = (c and 0xff) * INV255
 
-            lut.sample(ri, gi, bi, tmp)
+            lut.sample8((c shr 16) and 0xff, (c shr 8) and 0xff, c and 0xff, tmp)
             var r = tmp[0]
             var g = tmp[1]
             var b = tmp[2]
@@ -263,14 +266,18 @@ object VintageEngine {
     internal object Softness {
         /** Reused per thread for preview-sized frames, so the live viewfinder doesn't churn the GC. */
         private val scratch = ThreadLocal<IntArray>()
-        private const val SCRATCH_MAX = 1_000_000
+        internal const val SCRATCH_MAX = 1_000_000
 
         /**
          * [k] is the amount at the centre, [kEdge] at the corners; in between it follows the
          * squared distance from the centre, like the vignette.
          */
-        fun apply(px: IntArray, w: Int, h: Int, k: Float, radius: Int, parallel: Boolean, kEdge: Float = k) {
-            val tmp = scratchFor(w * h)
+        fun apply(
+            px: IntArray, w: Int, h: Int, k: Float, radius: Int, parallel: Boolean, kEdge: Float = k,
+            /** A buffer of at least w × h pixels to use; null = the per-thread scratch. */
+            work: IntArray? = null,
+        ) {
+            val tmp = work ?: scratchFor(w * h)
             forRows(h, parallel) { y0, y1 -> blurRows(px, tmp, w, radius, y0, y1) }
             forRows(w, parallel) { x0, x1 -> blurColsAndMix(tmp, px, w, h, radius, k, kEdge, x0, x1) }
         }
@@ -352,9 +359,10 @@ object VintageEngine {
      * outer side. Done by resampling red and blue from a slightly smaller radius.
      */
     internal object Aberration {
-        fun apply(px: IntArray, w: Int, h: Int, s: Float, parallel: Boolean) {
+        /** [work] is a buffer of at least w × h pixels to use; null = the per-thread scratch. */
+        fun apply(px: IntArray, w: Int, h: Int, s: Float, parallel: Boolean, work: IntArray? = null) {
             val n = w * h
-            val src = Softness.scratchFor(n)
+            val src = work ?: Softness.scratchFor(n)
             System.arraycopy(px, 0, src, 0, n)
             val cx = (w - 1) * 0.5f
             val cy = (h - 1) * 0.5f

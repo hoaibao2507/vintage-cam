@@ -2,6 +2,7 @@ package com.vintagecam.app.camera
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.GLES11Ext
@@ -64,6 +65,18 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             frostRects = rects
             requestRender()
         }
+    }
+
+    /**
+     * The next viewfinder frame as the photo will look (no glass panels, no rounded corners),
+     * at most [maxSide] px on its long side: an instant stand-in for the shot until the camera's
+     * own frame is developed. [onResult] runs on the main thread, with null if it failed.
+     * If the viewfinder is paused it answers only once it draws again, so callers should
+     * ignore a late answer.
+     */
+    fun snapshot(maxSide: Int, onResult: (Bitmap?) -> Unit) {
+        queueEvent { renderer.requestSnapshot(maxSide) { bmp -> mainExecutor.execute { onResult(bmp) } } }
+        requestRender()
     }
 
     /** Called on the main thread if OpenGL setup fails, so the app can fall back to LCD mode. */
@@ -165,6 +178,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private val frostRectBuf = FloatArray(MAX_FROST * 4)
         private val frostRadBuf = FloatArray(MAX_FROST)
 
+        // Snapshot: one small target the next frame is drawn into again and read back.
+        private var snapCallback: ((Bitmap?) -> Unit)? = null
+        private var snapMaxSide = 0
+        private val snapTex = IntArray(1)
+        private val snapFbo = IntArray(1)
+        private var snapW = 0
+        private var snapH = 0
+
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             try {
                 // A new EGL context: everything from a previous one is gone.
@@ -182,6 +203,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 frostW = 0
                 frostH = 0
                 frostOk = false
+                snapTex[0] = 0
+                snapFbo[0] = 0
+                snapW = 0
+                snapH = 0
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 aPos = GLES20.glGetAttribLocation(program, "aPos")
                 // Without the blur program the viewfinder still works, just without glow.
@@ -272,17 +297,90 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 if (cs != null && !failed) runCatching { cs.st.updateTexImage() }
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                answerSnapshot(null)
                 return
             }
             try {
                 cs.st.updateTexImage()
                 cs.st.getTransformMatrix(texMatrix)
                 draw(cs, lk)
+                if (snapCallback != null) answerSnapshot(readSnapshot())
             } catch (t: Throwable) {
                 Log.e(TAG, "draw failed", t)
                 // don't leave a glow target bound for the next frame
                 GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glViewport(0, 0, viewW, viewH)
+                answerSnapshot(null)
             }
+        }
+
+        /** GL thread. A newer request replaces an unanswered one (which then gets null). */
+        fun requestSnapshot(maxSide: Int, callback: (Bitmap?) -> Unit) {
+            answerSnapshot(null)
+            snapMaxSide = maxSide
+            snapCallback = callback
+        }
+
+        private fun answerSnapshot(bmp: Bitmap?) {
+            val cb = snapCallback ?: return
+            snapCallback = null
+            cb(bmp)
+        }
+
+        /**
+         * Draws the picture pass again, right after [draw] (all its uniforms and textures are
+         * still set), into a small target without the glass panels and corners, and reads it back.
+         */
+        private fun readSnapshot(): Bitmap? {
+            val s = min(1f, snapMaxSide.toFloat() / max(viewW, viewH))
+            val w = max(1, (viewW * s).toInt())
+            val h = max(1, (viewH * s).toInt())
+            if (!ensureSnapTarget(w, h)) return null
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, snapFbo[0])
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glUseProgram(program)
+            GLES20.glUniform1i(u("uFrostN"), 0)
+            GLES20.glUniform1f(u("uCorner"), 0f)
+            GLES20.glUniform1i(u("uPass"), 0)
+            drawQuad(aPos)
+            val buf = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, viewW, viewH)
+            // ARGB_8888 is stored as R, G, B, A bytes: the same layout glReadPixels gives.
+            val raw = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            buf.rewind()
+            raw.copyPixelsFromBuffer(buf)
+            // GL rows run bottom-up.
+            val upright = Bitmap.createBitmap(raw, 0, 0, w, h, Matrix().apply { preScale(1f, -1f) }, false)
+            if (upright !== raw) raw.recycle()
+            return upright
+        }
+
+        private fun ensureSnapTarget(w: Int, h: Int): Boolean {
+            if (snapTex[0] != 0 && w == snapW && h == snapH) return true
+            if (snapTex[0] == 0) {
+                GLES20.glGenTextures(1, snapTex, 0)
+                GLES20.glGenFramebuffers(1, snapFbo, 0)
+            }
+            // A unit no sampler reads: units 0–5 still hold the picture pass's textures.
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, snapTex[0])
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+            )
+            setLinearClamp(GLES20.GL_TEXTURE_2D)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, snapFbo[0])
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, snapTex[0], 0,
+            )
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            snapW = if (ok) w else 0
+            snapH = if (ok) h else 0
+            if (!ok) Log.w(TAG, "snapshot target incomplete")
+            return ok
         }
 
         private fun draw(cs: CamSurface, lk: Look) {
@@ -347,7 +445,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val blurY = step(0f, blurPx / viewH)
             // micro-contrast: a wider mask, only for looks that set it (and not when the phone is warm)
             val microK = if (q >= 1) 0f else lk.microK.let { if (abs(it) > 0.02f) it else 0f }
-            val microPx = lk.microRadius(longSide) * 0.7f
+            // Five equal taps (centre + four diagonals d apart) spread 4/5·d² per axis; the CPU's
+            // box blur of radius r spreads ≈ r²/3, so d = r·√(5/12). The camera texture is
+            // sampled 4 fewer times per pixel than with the old 3×3 grid, at the same spread.
+            val microPx = lk.microRadius(longSide) * MICRO_TAP_SPACING
             val microX = step(microPx / viewW, 0f)
             val microY = step(0f, microPx / viewH)
             val bloom = if (q >= 2) 0f else lk.glowAmount()
@@ -612,17 +713,20 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         }
     }
 
-    private companion object {
-        const val TAG = "GlViewfinder"
+    /** Shader sources are internal so a unit test can compile-check them off the phone. */
+    internal companion object {
+        private const val TAG = "GlViewfinder"
 
         /** Short side of the glow targets, as the CPU engine's glow map. */
-        const val GLOW_SHORT_SIDE = 160
+        private const val GLOW_SHORT_SIDE = 160
         /** Short side of the frost targets. */
-        const val FROST_SHORT_SIDE = 72
+        private const val FROST_SHORT_SIDE = 72
         /** Most glass panels frosted at once; the shader has the same limit. */
-        const val MAX_FROST = 4
+        private const val MAX_FROST = 4
         /** Glow blur taps sit this many texels apart (bilinear filtering fills the gaps). */
-        const val BLUR_TAP_SPACING = 2f
+        private const val BLUR_TAP_SPACING = 2f
+        /** Diagonal micro-contrast tap offset per unit of [Look.microRadius]: √(5/12). */
+        private const val MICRO_TAP_SPACING = 0.6455f
 
         const val BLUR_VERTEX_SHADER = """#version 300 es
 in vec2 aPos;
@@ -655,9 +759,9 @@ void main() {
 """
 
         /** Row-major 2D affine: x' = a x + b y + c ; y' = d x + e y + f. */
-        fun affine(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float) = floatArrayOf(a, b, c, d, e, f, 0f, 0f, 1f)
+        private fun affine(a: Float, b: Float, c: Float, d: Float, e: Float, f: Float) = floatArrayOf(a, b, c, d, e, f, 0f, 0f, 1f)
 
-        fun mul(p: FloatArray, q: FloatArray): FloatArray {
+        private fun mul(p: FloatArray, q: FloatArray): FloatArray {
             val r = FloatArray(9)
             for (i in 0 until 3) for (j in 0 until 3) {
                 r[i * 3 + j] = p[i * 3] * q[j] + p[i * 3 + 1] * q[3 + j] + p[i * 3 + 2] * q[6 + j]
@@ -666,7 +770,7 @@ void main() {
         }
 
         /** Row-major 3x3 affine → column-major 4x4 acting on (x, y, 0, 1). */
-        fun toMat4(m: FloatArray, out: FloatArray) {
+        private fun toMat4(m: FloatArray, out: FloatArray) {
             out.fill(0f)
             out[0] = m[0]; out[1] = m[3]
             out[4] = m[1]; out[5] = m[4]
@@ -674,7 +778,7 @@ void main() {
             out[12] = m[2]; out[13] = m[5]; out[15] = 1f
         }
 
-        fun buildProgram(vs: String, fs: String): Int {
+        private fun buildProgram(vs: String, fs: String): Int {
             val v = compile(GLES20.GL_VERTEX_SHADER, vs)
             val f = compile(GLES20.GL_FRAGMENT_SHADER, fs)
             val p = GLES20.glCreateProgram()
@@ -687,7 +791,7 @@ void main() {
             return p
         }
 
-        fun compile(type: Int, src: String): Int {
+        private fun compile(type: Int, src: String): Int {
             val s = GLES20.glCreateShader(type)
             GLES20.glShaderSource(s, src)
             GLES20.glCompileShader(s)
@@ -816,12 +920,11 @@ void main() {
         c = clamp(c + mix(uSoftK, uSoftKEdge, r2) * (c - b), 0.0, 1.0);
     }
     if (uMicroK != 0.0) {
-        // wider unsharp mask, a 3x3 grid of taps: flattens (or boosts) mid-size detail
-        vec3 m = texture(uCam, vTex + uMicroX).rgb + texture(uCam, vTex - uMicroX).rgb
-               + texture(uCam, vTex + uMicroY).rgb + texture(uCam, vTex - uMicroY).rgb
-               + texture(uCam, vTex + uMicroX + uMicroY).rgb + texture(uCam, vTex + uMicroX - uMicroY).rgb
+        // wider unsharp mask: flattens (or boosts) mid-size detail. Four diagonal taps around the
+        // centre, spaced so the mask spreads as far as the CPU's box blur (see microPx in draw()).
+        vec3 m = texture(uCam, vTex + uMicroX + uMicroY).rgb + texture(uCam, vTex + uMicroX - uMicroY).rgb
                + texture(uCam, vTex - uMicroX + uMicroY).rgb + texture(uCam, vTex - uMicroX - uMicroY).rgb;
-        m = (m + c) / 9.0;
+        m = (m + c) / 5.0;
         c = clamp(c + uMicroK * (c - m), 0.0, 1.0);
     }
     vec3 col = grade(c);

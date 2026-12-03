@@ -1,0 +1,67 @@
+# Vintage Cam
+
+Android camera app that renders photos like an early-2000s CCD compact (Canon IXUS, Sony Cyber-shot, Fuji FinePix, Nikon Coolpix, Kodak EasyShare). Kotlin, Jetpack Compose, CameraX, OpenGL ES 3. UI text is Vietnamese; code and comments are English.
+
+## Modules
+
+- `filter/`: pure Kotlin/JVM, no Android. It holds the whole image look, so it can be tested and previewed on a desktop.
+- `app/`: the Android app (camera, GPU viewfinder, UI, saving, self-update).
+
+## The one rule: CPU and GPU must stay in step
+
+`VintageEngine` (CPU, `filter/`) renders saved photos and the "LCD" viewfinder. `GlViewfinder.FRAGMENT_SHADER` (GPU, `app/`) renders the smooth viewfinder. They apply the **same steps in the same order**. Any change to one must be mirrored in the other, and both read their parameters from the same `Look`.
+
+Pipeline order (both sides):
+1. **Optics**: lateral chromatic aberration (`Preset.aberration`), then unsharp mask / soften, with a centre amount `Look.softK` and a corner amount `Look.softKEdge` (from `Preset.edgeSoftness`) blended by squared radius, then micro-contrast (`Preset.microContrast`, a wider second mask).
+2. **Colour**: one 3D LUT lookup (`Preset.grade`), mixed with the original by `Look.intensity`.
+3. **Finish**: glow/bloom (built small and blurred) → vignette → grain (per-pixel, or clumped value noise when `Preset.grainSize` > ~1.2 px) + chroma noise.
+
+The GPU drops work when `PowerGuard` reports heat or Battery Saver (`quality` q): q≥1 drops sharpening, edge softness and micro-contrast; q≥2 also drops glow and aberration. The sensor is also capped (24 fps warm, 15 fps hot) through `VintageCamera.setMaxFrameRate`, sent together with white balance in one Camera2 interop request. Saved photos always get everything.
+
+The GPU approximates the CPU's box blurs with a few taps of matching spread (variance): the micro-contrast mask is the centre plus four diagonal taps at `Look.microRadius` × √(5/12) (`MICRO_TAP_SPACING`). Keep that match if a radius changes.
+
+## Colour engine (`filter/`)
+
+- `Preset.kt`: `Preset` (one look's parameters) and `Presets` (the 8 built-in looks: IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, MONO/"B&W"; `ALL`, `byId`, `fromLut`, `warmUp`). Each look's KDoc states the camera character it aims for. These are the user's target descriptions, so keep them in sync when retuning.
+- `ColorGrade.kt`: the colour pipeline per pixel (`apply`) and its bake into a 33³ LUT (`bake`). Steps: white balance × exposure → 3×3 channel mixer → **per-hue tune** → (mono) → tone curve (`Preset.tone`) → saturation → shadow/highlight tint.
+  - `HueTune` / `HueBand`: 8 hue ranges in OkLCh (centres in `HueTune.CENTERS`: red 25°, orange 60°, yellow 105°, green 142°, aqua 195°, blue 255°, purple 295°, magenta 335°). Each band has hue shift (degrees), sat (relative chroma) and lum (relative lightness), blended smoothly between neighbours. The edit fades out for near-greys (`CHROMA_FULL`).
+  - Added chroma is soft-limited toward the sRGB gamut edge, and boosts fade out above `HIGHLIGHT_KNEE`. Without this, bright yellows produced steep regions that a 33³ LUT cannot represent. Test `bakedLutMatchesThePipeline` guards it (p99 < 2 levels).
+  - In MONO the hue tune runs before the grey conversion, so it acts like a lens colour filter (orange filter: lighter skin, darker sky).
+- `Preset.grade` is a lazy LUT (an imported `.cube` LUT is used as is). `Presets.warmUp()` (called in `MainActivity.onCreate`) bakes all of them on a background thread. `PresetSwatch` calls `ColorGrade.apply` directly so the UI thread never bakes.
+- `Look.kt`: a preset plus user tweaks (intensity scales grain, vignette, glow, micro-contrast, edge softness and aberration). Sharpness = preset base `Preset.softness` + the user's slider as an offset from `Look.DEFAULT_SOFTNESS`.
+- `Lut3D.kt`: `.cube` parser and trilinear sampler (also the GPU texture data, RGB16F).
+- `ToneMatch.kt`: histogram-matches the still capture to a preview frame before the look (phones tune preview and still ISP differently).
+- `DateStamp.kt`: seven-segment date imprint drawn into pixels.
+
+## App (`app/src/main/java/com/vintagecam/app/`)
+
+- `MainActivity.kt`: entry; Compose root, volume-key shutter, LUT warm-up.
+- `camera/VintageCamera.kt`: CameraX wrapper. SMOOTH mode = Preview → `GlViewfinder`; LCD mode = small ImageAnalysis frames through `VintageEngine` on the CPU. Capture → `ToneMatch` → `PhotoDeveloper`.
+- `camera/GlViewfinder.kt`: GLSurfaceView renderer. Shaders are string constants at the bottom (`VERTEX_SHADER`, `FRAGMENT_SHADER`, blur shaders). Uniforms are set in `draw()`. It also renders the blurred "frost" behind glass UI panels.
+- `camera/PhotoDeveloper.kt`: applies the look + date stamp and saves the JPEG to MediaStore; also re-develops imported photos.
+- `camera/PowerGuard.kt` (thermal/battery back-off), `camera/LutStore.kt` (imported `.cube` looks), `camera/Gallery.kt` (reads back the app's photos).
+- `settings/AppSettings.kt`: settings data class, enums, and `SettingsStore` (SharedPreferences → StateFlow).
+- `ui/CameraScreen.kt`: the main screen (top bar, viewfinder, tune panel, dock with the look dial and shutter). `ui/PresetCarousel.kt`: the endless look dial. `ui/PhotoViewer.kt`, `ui/Photo.kt`: in-app viewer and film strip. `ui/SettingsSheet.kt`. `ui/Widgets.kt`: design tokens (colours, type, motion) and shared glass widgets.
+- `update/AppUpdater.kt`: self-update from the GitHub Releases that CI publishes.
+- `app/src/main/baseline-prof.txt`: hand-written Baseline Profile (all of `com/vintagecam/**`), installed on the phone by `profileinstaller` (comes with Compose).
+
+## Build, test, preview
+
+JDK 17 is required. If `JAVA_HOME` is not set, set it for the command (see the local memory for this machine's path).
+
+```bash
+./gradlew :filter:test                 # engine unit tests + contact sheet
+./gradlew :app:compileDebugKotlin      # quick compile check of the app
+./gradlew :app:testDebugUnitTest       # app unit tests (pure helpers, shader compile check)
+./gradlew :app:assembleDebug           # APK
+```
+
+- `:filter:test` also renders `samples/out/contact_sheet.jpg`: every look over the photos in `samples/` (not committed; the test skips if empty). Use it to judge colour changes; inspect 100 % crops for optics and grain.
+- The GLSL shaders are compiled by the phone's driver at runtime. `ShaderCompileTest` compiles and links them with `glslangValidator` (skipped if it is not installed; CI installs it and sets `REQUIRE_GLSLANG=1`). That catches syntax and interface errors, not driver quirks or wrong output, so shader changes still need a run on a phone.
+- CI (`.github/workflows/build-apk.yml`): every push to `main` runs `:filter:test :app:testDebugUnitTest :app:assembleRelease` and publishes `VintageCam-1.0.<run>.apk` as a GitHub Release, which `AppUpdater` installs. Version = `1.0.<CI run number>`.
+
+## Conventions
+
+- Comments explain why, in plain English; keep KDoc on public parameters (preset fields document their units and ranges).
+- Repo files use LF (`.gitattributes` `text=auto`); avoid rewriting whole files with CRLF.
+- Solo project: commits go straight to `main` with a descriptive title line plus a paragraph body.

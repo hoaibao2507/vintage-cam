@@ -31,10 +31,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -626,12 +628,13 @@ fun GlassSlider(
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     steps: Int = 0,
 ) {
+    // Material3 1.5 takes custom thumb/track only on the SliderState overload: keep a state in step with the caller's value.
+    val state = rememberSliderState(value, steps, valueRange)
+    SideEffect { if (state.value != value) state.value = value }
     Slider(
-        value = value,
+        state = state,
         onValueChange = onValueChange,
         modifier = modifier,
-        valueRange = valueRange,
-        steps = steps,
         thumb = {
             Box(
                 Modifier
@@ -641,8 +644,7 @@ fun GlassSlider(
             )
         },
         track = { st ->
-            val span = st.valueRange.endInclusive - st.valueRange.start
-            val f = if (span > 0f) ((st.value - st.valueRange.start) / span).coerceIn(0f, 1f) else 0f
+            val f = st.coercedValueAsFraction
             Box(
                 Modifier
                     .fillMaxWidth()

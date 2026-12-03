@@ -8,12 +8,10 @@ import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Surface
-import androidx.annotation.OptIn
-import androidx.camera.camera2.interop.Camera2CameraControl
-import androidx.camera.camera2.interop.CaptureRequestOptions
-import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -73,6 +71,9 @@ class VintageCamera(private val context: Context) {
     val lcdFrame: StateFlow<Bitmap?> = _lcdFrame
     private val _zoom = MutableStateFlow(ZoomInfo())
     val zoom: StateFlow<ZoomInfo> = _zoom
+    private val _lowLightSupported = MutableStateFlow(false)
+    /** Whether the bound camera can brighten a dark scene by itself (low-light boost). */
+    val lowLightSupported: StateFlow<Boolean> = _lowLightSupported
 
     @Volatile var look: Look = Look(Presets.IXUS)
     @Volatile var stamp: Stamp? = null
@@ -91,6 +92,11 @@ class VintageCamera(private val context: Context) {
     private var targetRotation = Surface.ROTATION_0
     private var ev = 0f
     private var wb = WhiteBalance.AUTO
+    private var lowLight = false
+    /** Sensor frame-rate cap from [setMaxFrameRate]; null = none. */
+    private var fpsCap: Int? = null
+    /** Whether a cap was ever set: from then on the uncapped range is set explicitly too. */
+    private var fpsCapped = false
     /** Zoom to restore when the same camera is bound again (after sleeping, or a resume). */
     private var wantedZoom = 1f
     private var boundLens = -1
@@ -202,7 +208,9 @@ class VintageCamera(private val context: Context) {
                 }
                 c.flashMode = if (cam.cameraInfo.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF
                 applyEv()
-                applyWhiteBalance()
+                applyInterop()
+                _lowLightSupported.value = runCatching { cam.cameraInfo.isLowLightBoostSupported }.getOrDefault(false)
+                applyLowLight()
                 if (wantedZoom != 1f) {
                     val z = cam.cameraInfo.zoomState.value
                     val r = if (z != null) wantedZoom.coerceIn(z.minZoomRatio, z.maxZoomRatio) else wantedZoom
@@ -284,18 +292,73 @@ class VintageCamera(private val context: Context) {
         cam.cameraControl.setExposureCompensationIndex(index)
     }
 
-    fun setWhiteBalance(value: WhiteBalance) {
-        wb = value
-        applyWhiteBalance()
+    fun setLowLightBoost(on: Boolean) {
+        lowLight = on
+        applyLowLight()
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
-    private fun applyWhiteBalance() {
+    private fun applyLowLight() {
         val cam = camera ?: return
-        val options = CaptureRequestOptions.Builder()
-            .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
-            .build()
-        Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(options)
+        if (!_lowLightSupported.value) return
+        runCatching { cam.cameraControl.enableLowLightBoostAsync(lowLight) }
+            .onFailure { Log.w(TAG, "low-light boost not applied", it) }
+    }
+
+    fun setWhiteBalance(value: WhiteBalance) {
+        wb = value
+        applyInterop()
+    }
+
+    /**
+     * Caps how many frames per second the sensor delivers (null = no cap). Fewer frames means
+     * less work for the sensor, the ISP and the viewfinder at once, which is what heats the
+     * phone; the LCD mode's CPU cap ([lcdMaxFps]) only saves the last of those.
+     */
+    fun setMaxFrameRate(cap: Int?) {
+        if (cap == fpsCap) return
+        fpsCap = cap
+        if (cap != null) fpsCapped = true
+        applyInterop()
+    }
+
+    /**
+     * White balance and the frame-rate cap go out together in one request: each call is a
+     * full set of our Camera2 options, so neither can drop the other.
+     */
+    private fun applyInterop() {
+        val cam = camera ?: return
+        val range = frameRateRange(cam)
+        cam.cameraControl.applyCamera2InteropAsync {
+            setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
+            if (range != null) setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+        }
+    }
+
+    /**
+     * The sensor frame-rate range for the current cap. Until a cap has been used the camera
+     * keeps its own choice (null); afterwards "no cap" has to be said out loud, as a normal
+     * ≤ 30 fps range, because the capped range would otherwise stay in force.
+     */
+    private fun frameRateRange(cam: Camera): Range<Int>? {
+        if (!fpsCapped) return null
+        val supported = runCatching { cam.cameraInfo.supportedFrameRateRanges }.getOrNull() ?: return null
+        val pick = FrameRates.pick(supported.map { it.lower to it.upper }, fpsCap ?: FrameRates.NORMAL_MAX)
+            ?: return null
+        return Range(pick.first, pick.second)
+    }
+
+    /**
+     * The LCD viewfinder's latest frame, at most [maxSide] px on its long side: an instant
+     * stand-in for a shot. Null in SMOOTH mode (see [GlViewfinder.snapshot]) or before a frame.
+     */
+    fun lcdSnapshot(maxSide: Int): Bitmap? {
+        val src = _lcdFrame.value ?: return null
+        // A copy: the analysis thread reuses its bitmaps for later frames.
+        val s = min(1f, maxSide.toFloat() / max(src.width, src.height))
+        return runCatching {
+            Bitmap.createScaledBitmap(src, max(1, (src.width * s).roundToInt()), max(1, (src.height * s).roundToInt()), true)
+                .let { if (it === src) src.copy(Bitmap.Config.ARGB_8888, false) else it }
+        }.getOrNull()
     }
 
     /** Device orientation, so photos taken in landscape are saved in landscape. */

@@ -44,6 +44,60 @@ class Lut3D(
         }
     }
 
+    /**
+     * Same result as [sample] for an input that is an 8-bit level (level / 255), but the grid cell
+     * and the fraction of every level are looked up in tables instead of recomputed per pixel. A
+     * photo is millions of 8-bit samples, so this is the hot path of the CPU engine.
+     */
+    fun sample8(r: Int, g: Int, b: Int, out: FloatArray) {
+        val ax = axes
+        val ar = ax[0]; val ag = ax[1]; val ab = ax[2]
+        val tr = ar.frac[r]; val tg = ag.frac[g]; val tb = ab.frac[b]
+        val d = data
+        val i000 = ar.off[r] + ag.off[g] + ab.off[b]
+        val sg = size * 3
+        val sb = size * size * 3
+        val i100 = i000 + 3
+        val i010 = i000 + sg
+        val i110 = i010 + 3
+        val i001 = i000 + sb
+        val i101 = i001 + 3
+        val i011 = i001 + sg
+        val i111 = i011 + 3
+        for (c in 0 until 3) {
+            val c000 = d[i000 + c]; val c100 = d[i100 + c]
+            val c010 = d[i010 + c]; val c110 = d[i110 + c]
+            val c001 = d[i001 + c]; val c101 = d[i101 + c]
+            val c011 = d[i011 + c]; val c111 = d[i111 + c]
+            val x00 = c000 + (c100 - c000) * tr
+            val x10 = c010 + (c110 - c010) * tr
+            val x01 = c001 + (c101 - c001) * tr
+            val x11 = c011 + (c111 - c011) * tr
+            val y0 = x00 + (x10 - x00) * tg
+            val y1 = x01 + (x11 - x01) * tg
+            out[c] = y0 + (y1 - y0) * tb
+        }
+    }
+
+    /** For one colour channel: the data offset of the lower grid cell and the position inside it, per 8-bit level. */
+    private class Axis(val off: IntArray, val frac: FloatArray)
+
+    private val axes: Array<Axis> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        val n1 = size - 1
+        Array(3) { c ->
+            val stride = when (c) { 0 -> 3; 1 -> size * 3; else -> size * size * 3 }
+            val off = IntArray(256)
+            val frac = FloatArray(256)
+            for (v in 0 until 256) {
+                val f = norm(v * (1f / 255f), c) * n1
+                val i0 = min(f.toInt(), n1 - 1)
+                off[v] = i0 * stride
+                frac[v] = f - i0
+            }
+            Axis(off, frac)
+        }
+    }
+
     private fun norm(v: Float, c: Int): Float =
         ((v - domainMin[c]) / (domainMax[c] - domainMin[c])).coerceIn(0f, 1f)
 

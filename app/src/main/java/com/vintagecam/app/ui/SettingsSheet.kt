@@ -29,8 +29,9 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,13 +72,18 @@ fun SettingsSheet(
     s: AppSettings,
     store: SettingsStore,
     luts: List<Preset>,
+    lowLightSupported: Boolean,
     onImportLut: () -> Unit,
     onDeleteLut: (Preset) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Opens straight to full height: the settings are short enough that a half-open step only gets in the way.
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val close: () -> Unit = { scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() } }
 
@@ -171,7 +177,11 @@ fun SettingsSheet(
                     Gap()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassChip("Lưới bố cục", active = s.grid) { store.update { it.copy(grid = !it.grid) } }
+                        if (lowLightSupported) {
+                            GlassChip("Chế độ thiếu sáng", active = s.lowLight) { store.update { it.copy(lowLight = !it.lowLight) } }
+                        }
                     }
+                    if (lowLightSupported) Hint("Thiếu sáng: máy tự làm sáng khung ngắm khi chụp chỗ tối (Android 15 trở lên).")
                 }
 
                 Header("Date stamp")

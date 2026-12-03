@@ -3,6 +3,11 @@ name: Build APK
 on:
   push:
     branches: [main]
+    # Docs-only pushes must not publish a release (and nag the phone with an update).
+    paths-ignore:
+      - '**.md'
+      - '.github/dependabot.yml'
+      - 'samples/**'
   workflow_dispatch:
 
 permissions:
@@ -44,10 +49,17 @@ jobs:
             echo "Using dev signing key"
           fi
 
-      - name: Test colour engine and build APK
+      # The Khronos GLSL compiler: the app's unit tests compile the viewfinder shaders with it,
+      # so a broken shader fails here instead of blacking out the viewfinder on the phone.
+      - name: Install glslangValidator
+        run: sudo apt-get update -q && sudo apt-get install -y -q glslang-tools
+
+      - name: Test and build APK
+        env:
+          REQUIRE_GLSLANG: '1'
         run: |
           chmod +x gradlew
-          ./gradlew :filter:test :app:assembleRelease --no-daemon
+          ./gradlew :filter:test :app:testDebugUnitTest :app:assembleRelease --no-daemon
 
       - name: Rename APK
         run: |
@@ -73,12 +85,15 @@ jobs:
           } > notes.md
           # Read by the in-app updater via releases/latest/download/version.json
           # (a plain download, not subject to the GitHub API rate limit).
+          # The in-app updater checks the downloaded APK against this hash.
+          SHA256=$(sha256sum "out/VintageCam-1.0.${{ github.run_number }}.apk" | cut -d' ' -f1)
           jq -n \
+            --arg sha "$SHA256" \
             --argjson code ${{ github.run_number }} \
             --arg name "1.0.${{ github.run_number }}" \
             --arg apk "VintageCam-1.0.${{ github.run_number }}.apk" \
             --arg notes "${COMMIT_MSG:-}" \
-            '{versionCode: $code, versionName: $name, apk: $apk, notes: $notes}' > out/version.json
+            '{versionCode: $code, versionName: $name, apk: $apk, sha256: $sha, notes: $notes}' > out/version.json
           gh release create "build-${{ github.run_number }}" out/*.apk out/version.json \
             --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \

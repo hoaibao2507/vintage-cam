@@ -39,6 +39,18 @@ fun mergePhotos(current: List<Photo>, stored: List<Uri>): List<Photo> {
     return trimPreviews(fresh + fromGallery)
 }
 
+/**
+ * Shows [picture] for the new shot [key]. If the shot is already listed its picture is replaced,
+ * unless [replace] is false (a postview snapshot must not cover the developed preview that
+ * beat it there); otherwise the shot is added on top.
+ */
+fun withShotPicture(photos: List<Photo>, key: Long, picture: ImageBitmap, replace: Boolean): List<Photo> {
+    val i = photos.indexOfFirst { it.key == key }
+    if (i < 0) return trimPreviews(listOf(Photo(key, null, picture)) + photos)
+    if (!replace) return photos
+    return photos.toMutableList().also { it[i] = it[i].copy(preview = picture) }
+}
+
 /** Drops in-memory previews beyond the newest few, once those photos can load from the gallery. */
 fun trimPreviews(photos: List<Photo>): List<Photo> =
     photos.mapIndexed { i, p -> if (i >= KEEP_PREVIEWS && p.preview != null && p.uri != null) p.copy(preview = null) else p }

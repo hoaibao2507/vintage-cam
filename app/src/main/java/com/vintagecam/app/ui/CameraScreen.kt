@@ -1,7 +1,9 @@
 package com.vintagecam.app.ui
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.media.MediaActionSound
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -9,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -119,7 +120,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -178,6 +178,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     /** The in-app film strip, newest first: shots still saving, then the app's saved photos. */
     var photos by remember { mutableStateOf<List<Photo>>(emptyList()) }
     val shotKeys = remember { longArrayOf(0L) }
+    /** Shots whose capture failed: a postview snapshot arriving after that must not bring them back. */
+    val failedShots = remember { HashSet<Long>() }
     var viewerOpen by remember { mutableStateOf(false) }
     var viewerStart by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -236,6 +238,14 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             PowerGuard.Level.WARM -> 12
             PowerGuard.Level.HOT -> 8
         }
+        // The sensor too: fewer frames for the sensor, the ISP and the viewfinder at once.
+        cam.setMaxFrameRate(
+            when (powerLevel) {
+                PowerGuard.Level.NORMAL -> null
+                PowerGuard.Level.WARM -> 24
+                PowerGuard.Level.HOT -> 15
+            },
+        )
     }
 
     // The viewer covers the viewfinder: after a moment, let the camera sleep. A quick look
@@ -261,6 +271,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(s.flash) { cam.setFlash(s.flash) }
     LaunchedEffect(s.ev) { cam.setEv(s.ev) }
     LaunchedEffect(s.wb) { cam.setWhiteBalance(s.wb) }
+    LaunchedEffect(s.lowLight) { cam.setLowLightBoost(s.lowLight) }
+    val lowLightSupported by cam.lowLightSupported.collectAsStateWithLifecycle()
     // The still stream is sized to the chosen resolution, so changing it rebinds the camera.
     LaunchedEffect(lens, smooth, glView, bindGen, s.resolution, cameraAsleep) {
         if (cameraAsleep) {
@@ -322,9 +334,21 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     launch { blink.snapTo(0.6f); delay(80); blink.animateTo(0f, tween(160)) }
                     pendingSaves++
                     val key = ++shotKeys[0]
+                    // Postview: the viewfinder frame of this moment shows at once, and the
+                    // developed shot replaces it a moment later.
+                    val askedAt = SystemClock.uptimeMillis()
+                    val onSnapshot: (Bitmap?) -> Unit = { bmp ->
+                        // Late (the viewfinder was paused) or the shot already failed: drop it.
+                        if (bmp != null && SystemClock.uptimeMillis() - askedAt < POSTVIEW_MAX_WAIT_MS && key !in failedShots) {
+                            photos = withShotPicture(photos, key, bmp.asImageBitmap(), replace = false)
+                        }
+                    }
+                    val view = glView
+                    if (smooth && view != null) view.snapshot(POSTVIEW_SIDE, onSnapshot)
+                    else onSnapshot(cam.lcdSnapshot(POSTVIEW_SIDE))
                     val ok = cam.captureAwait(
-                        // A small developed copy arrives first: show it right away.
-                        onPreview = { bmp -> photos = trimPreviews(listOf(Photo(key, null, bmp.asImageBitmap())) + photos) },
+                        // A small developed copy arrives next: it takes the snapshot's place.
+                        onPreview = { bmp -> photos = withShotPicture(photos, key, bmp.asImageBitmap(), replace = true) },
                         onSaved = { shot ->
                             pendingSaves--
                             photos = if (photos.any { it.key == key }) {
@@ -336,6 +360,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         onFailure = { msg ->
                             message = msg
                             pendingSaves--
+                            failedShots += key
                             photos = photos.filterNot { it.key == key && it.uri == null }
                         },
                     )
@@ -593,14 +618,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 }
 
                 // ── zoom steps: a small glass capsule floating just above the dock ──
-                Column(
-                    Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    PresetNote(preset)
-                    ZoomCapsule(cam, haptic, Modifier)
-                }
+                ZoomCapsule(cam, haptic, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
 
                 // ── dock: the looks, then the shutter row ─────────────────
                 Column(
@@ -672,6 +690,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             s = s,
             store = store,
             luts = lutPresets,
+            lowLightSupported = lowLightSupported,
             onImportLut = { pickLut.launch(arrayOf("*/*")) },
             onDeleteLut = { lutToDelete = it },
             onDismiss = { showSettings = false },
@@ -919,33 +938,6 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
     }
 }
 
-/** One line above the zoom steps: what the chosen look is good for. */
-@Composable
-private fun PresetNote(preset: Preset) {
-    Crossfade(targetState = presetNote(preset), animationSpec = tween(220), label = "presetNote") { text ->
-        Text(
-            text,
-            style = UiCaption.copy(fontSize = 12.sp, color = TextPrimary.copy(alpha = 0.72f), letterSpacing = 0.3.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 24.dp),
-        )
-    }
-}
-
-private fun presetNote(p: Preset): String = when (p.id) {
-    "ixus" -> "Hợp chụp ngoài trời nắng, đường phố, du lịch"
-    "flash" -> "Hợp chụp tiệc, trong nhà tối, bật flash"
-    "memory" -> "Hợp chụp ảnh hoài niệm, trong nhà đèn vàng"
-    "cyber" -> "Hợp chụp đồ vật, góc phố, đèn huỳnh quang"
-    "mono" -> "Hợp chụp chân dung, kiến trúc đen trắng"
-    "finepix" -> "Hợp chụp phong cảnh, cây cỏ, bầu trời"
-    "coolpix" -> "Hợp chụp người, màu da trung tính tự nhiên"
-    "easyshare" -> "Hợp chụp đồ ăn, hoa, cảnh vui màu rực"
-    else -> if (p.isUserLut) "Tông LUT do bạn nhập" else ""
-}
-
 /** Banner that offers a new version found on GitHub. */
 @Composable
 private fun UpdateBanner(modifier: Modifier) {
@@ -1056,6 +1048,11 @@ private fun FlipCameraButton(turns: Int, onClick: () -> Unit) {
 
 /** Where the photo viewer grows from: the thumbnail, bottom-left. */
 private val ThumbOrigin = TransformOrigin(0.14f, 0.93f)
+
+/** Long side of the postview snapshot: plenty for the thumbnail and a first look in the viewer. */
+private const val POSTVIEW_SIDE = 720
+/** A snapshot answered later than this (the viewfinder was paused) is out of date. */
+private const val POSTVIEW_MAX_WAIT_MS = 1000L
 
 /**
  * The newest photo in a glass frame; tap to view it in the app. It pops in as soon as the quick

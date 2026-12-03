@@ -1,0 +1,15 @@
+# Baseline Profile: code the phone compiles ahead of time at install, so the first launches
+# don't run it interpreted. Compose, CameraX and the other libraries bring their own rules;
+# these cover our code. The app is small, so all of it is listed rather than a recorded trace.
+# A profile recorded on a phone (androidx.baselineprofile + a Macrobenchmark module) would be
+# more precise; this is the hand-written stand-in.
+#
+# H = hot (compile it), S = run at startup, P = run after startup.
+
+# The app: the camera screen, its widgets, the camera and the GPU viewfinder.
+HSPLcom/vintagecam/app/**;->**(**)**
+Lcom/vintagecam/app/**;
+
+# The colour engine: LUT baking at start and the per-pixel loops of every photo and LCD frame.
+HSPLcom/vintagecam/filter/**;->**(**)**
+Lcom/vintagecam/filter/**;

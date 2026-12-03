@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Self-update from the GitHub Releases that CI publishes on every push to main.
@@ -34,6 +35,8 @@ object AppUpdater {
         val apkUrl: String,
         val size: Long,
         val notes: String,
+        /** Hex SHA-256 of the APK, from version.json; null for older releases (then not checked). */
+        val sha256: String? = null,
     )
 
     sealed interface State {
@@ -184,9 +187,11 @@ object AppUpdater {
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val versionCode = json.optInt("versionCode", -1).takeIf { it > 0 } ?: return null
             val apk = json.optString("apk").takeIf { it.isNotBlank() }
+            val sha = normalizeSha256(json.optString("sha256"))
             return releaseFor(versionCode, json.optString("notes").trim()).let { r ->
-                if (apk == null) r
-                else r.copy(apkUrl = "https://github.com/$repo/releases/download/build-$versionCode/$apk")
+                val withHash = r.copy(sha256 = sha)
+                if (apk == null) withHash
+                else withHash.copy(apkUrl = "https://github.com/$repo/releases/download/build-$versionCode/$apk")
             }
         } finally {
             conn.disconnect()
@@ -214,7 +219,7 @@ object AppUpdater {
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
             val tag = json.optString("tag_name")
             // CI tags releases "build-<run number>"; the run number is also the versionCode.
-            val code = Regex("""(\d+)\s*$""").find(tag)?.groupValues?.get(1)?.toIntOrNull() ?: return null
+            val code = versionCodeOfTag(tag) ?: return null
             val assets = json.optJSONArray("assets") ?: return null
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
@@ -234,6 +239,16 @@ object AppUpdater {
         }
     }
 
+    /** CI tags releases "build-<run number>": the trailing number, which is also the versionCode. */
+    internal fun versionCodeOfTag(tag: String): Int? =
+        Regex("""(\d+)\s*$""").find(tag)?.groupValues?.get(1)?.toIntOrNull()
+
+    /** [raw] as 64 lowercase hex digits, or null if it is not a SHA-256 (then nothing is checked). */
+    internal fun normalizeSha256(raw: String?): String? =
+        raw?.trim()?.lowercase()?.takeIf { s -> s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' } }
+
+    internal fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
+
     private fun downloadAndCommit(context: Context, release: Release) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
@@ -250,6 +265,7 @@ object AppUpdater {
                 try {
                     if (conn.responseCode != 200) error("HTTP ${conn.responseCode}")
                     val total = conn.contentLengthLong.takeIf { it > 0 } ?: release.size
+                    val digest = MessageDigest.getInstance("SHA-256")
                     conn.inputStream.use { input ->
                         session.openWrite("base.apk", 0, total).use { out ->
                             val buf = ByteArray(64 * 1024)
@@ -259,6 +275,7 @@ object AppUpdater {
                                 val n = input.read(buf)
                                 if (n < 0) break
                                 out.write(buf, 0, n)
+                                digest.update(buf, 0, n)
                                 done += n
                                 if (total > 0) {
                                     val p = (done.toFloat() / total).coerceIn(0f, 1f)
@@ -270,6 +287,12 @@ object AppUpdater {
                             }
                             session.fsync(out)
                         }
+                    }
+                    // Refuse a file that is not the one CI published (the session is abandoned below).
+                    val expected = release.sha256
+                    if (expected != null) {
+                        val actual = hex(digest.digest())
+                        check(actual == expected) { "APK không khớp mã kiểm tra SHA-256" }
                     }
                 } finally {
                     conn.disconnect()
