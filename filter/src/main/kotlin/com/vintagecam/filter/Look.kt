@@ -13,14 +13,33 @@ data class Look(
     val grain: Boolean = true,
     val vignette: Boolean = true,
     val glow: Boolean = true,
-    /** 0 = crisp phone-like sharpening, ~0.44 = neutral, 1 = very soft old-CCD optics. */
+    /**
+     * The user's sharpness setting, 0..1 with [DEFAULT_SOFTNESS] in the middle. It is not the final
+     * value: it is added, as an offset from the default, to the preset's own base ([Preset.softness]).
+     */
     val softness: Float = DEFAULT_SOFTNESS,
 ) {
+    /**
+     * Preset base + user offset, kept in 0..1: 0 = crisp phone-like sharpening, ~0.44 = neutral,
+     * 1 = very soft old-CCD optics. CYBER's base is sharper, MEMORY's softer; the user's slider
+     * moves every look the same distance from its own base.
+     */
+    val effectiveSoftness: Float get() = (preset.softness + (softness - DEFAULT_SOFTNESS)).coerceIn(0f, 1f)
+
     /** Unsharp-mask amount: positive sharpens, negative blends toward the blurred image. */
-    val softK: Float get() = (0.8f - 1.8f * softness).coerceIn(-1f, 0.8f)
+    val softK: Float get() = (0.8f - 1.8f * effectiveSoftness).coerceIn(-1f, 0.8f)
 
     /** Blur radius in pixels for an image whose long side is [longSide]. */
-    fun softRadius(longSide: Int): Float = longSide * (0.0005f + 0.0013f * softness)
+    fun softRadius(longSide: Int): Float = longSide * (0.0005f + 0.0013f * effectiveSoftness)
+
+    /**
+     * Local-contrast amount of the preset (a second, wider unsharp mask): negative flattens the
+     * mid-size detail that makes a picture look crisp, positive adds bite. Scales with [intensity].
+     */
+    val microK: Float get() = (preset.microContrast - 1f) * intensity
+
+    /** Radius of the micro-contrast mask for an image whose long side is [longSide]. */
+    fun microRadius(longSide: Int): Float = longSide * MICRO_RADIUS
 
     fun vignetteAmount(): Float = if (vignette) preset.vignette * intensity else 0f
     fun glowAmount(): Float = if (glow) preset.bloom * intensity else 0f
@@ -29,6 +48,9 @@ data class Look(
 
     companion object {
         const val DEFAULT_SOFTNESS = 0.55f
+
+        /** Micro-contrast mask radius, as a fraction of the long side (about 9 px on a 5 MP photo). */
+        const val MICRO_RADIUS = 0.0035f
 
         /**
          * Grain is per-pixel; scale it so it reads the same in a small preview and a big photo

@@ -17,8 +17,8 @@ object PresetSwatch {
         cache.getOrPut(p.id + "@" + System.identityHashCode(p)) {
             val px = SAMPLES.copyOf()
             runCatching {
-                // Neutral softness (no blur) and no grain/vignette/glow: colour only.
-                VintageEngine.process(px, px.size, 1, Look(p, 1f, grain = false, vignette = false, glow = false, softness = 0.44f), 0, parallel = false)
+                // Neutral softness (no blur, whatever the preset's own base) and no grain/vignette/glow: colour only.
+                VintageEngine.process(px, px.size, 1, Look(p, 1f, grain = false, vignette = false, glow = false, softness = Look.DEFAULT_SOFTNESS + 0.44f - p.softness), 0, parallel = false)
             }
             px.map { Color(it or 0xFF000000.toInt()) }
         }

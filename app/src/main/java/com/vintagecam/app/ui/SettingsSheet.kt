@@ -152,6 +152,7 @@ fun SettingsSheet(
                         )
                         Text("Mềm", style = hint())
                     }
+                    Hint("Cộng thêm vào độ nét riêng của từng tông: CYBER vốn sắc hơn, MEMORY vốn mềm hơn.", top = 2)
                 }
 
                 Header("Hiệu ứng và khung ngắm")

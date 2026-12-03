@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -118,6 +119,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -591,7 +593,14 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                 }
 
                 // ── zoom steps: a small glass capsule floating just above the dock ──
-                ZoomCapsule(cam, haptic, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
+                Column(
+                    Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PresetNote(preset)
+                    ZoomCapsule(cam, haptic, Modifier)
+                }
 
                 // ── dock: the looks, then the shutter row ─────────────────
                 Column(
@@ -870,8 +879,8 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
     val stops = listOf(1f, 2f, 4f).filter { it <= zoom.max + 0.01f }
     if (stops.size < 2) return
     Row(
-        modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         stops.forEach { z ->
@@ -881,8 +890,8 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
             val fg by animateColorAsState(if (selected) Accent else TextPrimary, uiTween(), label = "zfg")
             Box(
                 Modifier
-                    .height(30.dp)
-                    .widthIn(min = 30.dp)
+                    .height(38.dp)
+                    .widthIn(min = 52.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable {
                         if (!selected) haptic(false)
@@ -902,12 +911,39 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
                 Text(
                     if (selected && abs(zoom.ratio - z) > 0.05f) String.format(Locale.US, "%.1f×", zoom.ratio)
                     else if (selected) "${z.toInt()}×" else "${z.toInt()}",
-                    style = Spec.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg),
-                    modifier = Modifier.padding(horizontal = 8.dp),
+                    style = Spec.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                 )
             }
         }
     }
+}
+
+/** One line above the zoom steps: what the chosen look is good for. */
+@Composable
+private fun PresetNote(preset: Preset) {
+    Crossfade(targetState = presetNote(preset), animationSpec = tween(220), label = "presetNote") { text ->
+        Text(
+            text,
+            style = UiCaption.copy(fontSize = 12.sp, color = TextPrimary.copy(alpha = 0.72f), letterSpacing = 0.3.sp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 24.dp),
+        )
+    }
+}
+
+private fun presetNote(p: Preset): String = when (p.id) {
+    "ixus" -> "Hợp chụp ngoài trời nắng, đường phố, du lịch"
+    "flash" -> "Hợp chụp tiệc, trong nhà tối, bật flash"
+    "memory" -> "Hợp chụp ảnh hoài niệm, trong nhà đèn vàng"
+    "cyber" -> "Hợp chụp đồ vật, góc phố, đèn huỳnh quang"
+    "mono" -> "Hợp chụp chân dung, kiến trúc đen trắng"
+    "finepix" -> "Hợp chụp phong cảnh, cây cỏ, bầu trời"
+    "coolpix" -> "Hợp chụp người, màu da trung tính tự nhiên"
+    "easyshare" -> "Hợp chụp đồ ăn, hoa, cảnh vui màu rực"
+    else -> if (p.isUserLut) "Tông LUT do bạn nhập" else ""
 }
 
 /** Banner that offers a new version found on GitHub. */

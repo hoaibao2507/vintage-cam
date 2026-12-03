@@ -37,6 +37,15 @@ class Preset(
     /** Highlight glow (bloom / blooming CCD wells). */
     val bloom: Float = 0f,
     val bloomThreshold: Float = 0.75f,
+    /** Colour of the glow (R, G, B multipliers). Warm = halation, the red-orange halo of old film around lights. */
+    val bloomTint: FloatArray = ONE,
+    /**
+     * This look's own base sharpness (see [Look.effectiveSoftness]): lower = crisper edges, higher =
+     * softer optics. The user's slider is added to it as an offset.
+     */
+    val softness: Float = Look.DEFAULT_SOFTNESS,
+    /** Local contrast: 1 = untouched, below 1 flattens mid-size detail (faded, low-micro-contrast film). */
+    val microContrast: Float = 1f,
     val monochrome: Boolean = false,
     /** When set, colour comes from this imported 3D LUT instead of the parameters above. */
     val lut: Lut3D? = null,
@@ -63,6 +72,7 @@ class Preset(
         const val CURVE_SIZE = 1024
         val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
         val ZERO = floatArrayOf(0f, 0f, 0f)
+        val ONE = floatArrayOf(1f, 1f, 1f)
     }
 }
 
@@ -73,13 +83,13 @@ object Presets {
         exposure = 1.04f,
         wb = floatArrayOf(1.06f, 1.0f, 0.90f),
         mixer = floatArrayOf(
-            1.10f, -0.06f, -0.04f,
+            1.08f, -0.05f, -0.03f,
             0.03f, 0.99f, -0.02f,
             -0.05f, 0.12f, 0.93f,
         ),
-        contrast = 0.32f,
+        contrast = 0.36f,
         gamma = 0.96f,
-        whitePoint = 0.93f,
+        whitePoint = 0.95f,
         blackLift = 0.025f,
         saturation = 1.10f,
         shadowTint = floatArrayOf(-0.010f, 0.012f, 0.028f),
@@ -87,7 +97,7 @@ object Presets {
         vignette = 0.22f,
         grain = 0.040f,
         chromaNoise = 0.030f,
-        bloom = 0.28f,
+        bloom = 0.26f,
         bloomThreshold = 0.70f,
     )
 
@@ -101,18 +111,18 @@ object Presets {
             -0.02f, 1.03f, -0.01f,
             -0.02f, 0.03f, 0.99f,
         ),
-        contrast = 0.55f,
+        contrast = 0.60f,
         gamma = 1.12f,
-        whitePoint = 0.88f,
+        whitePoint = 0.86f,
         blackLift = 0.0f,
         saturation = 1.20f,
         shadowTint = floatArrayOf(0.0f, 0.004f, 0.022f),
         highlightTint = floatArrayOf(0.020f, 0.012f, 0.0f),
-        vignette = 0.55f,
+        vignette = 0.62f,
         grain = 0.055f,
-        chromaNoise = 0.045f,
-        bloom = 0.35f,
-        bloomThreshold = 0.74f,
+        chromaNoise = 0.060f,
+        bloom = 0.42f,
+        bloomThreshold = 0.70f,
     )
 
     /** Indoor shot that never got white-balanced: amber, faded, noisy — the "found on an old SD card" feel. */
@@ -125,29 +135,33 @@ object Presets {
             0.02f, 0.98f, 0.0f,
             0.0f, 0.06f, 0.94f,
         ),
-        contrast = 0.22f,
+        contrast = 0.20f,
         gamma = 0.94f,
         whitePoint = 0.96f,
-        blackLift = 0.075f,
+        blackLift = 0.090f,
         whiteLevel = 0.97f,
         saturation = 0.86f,
-        shadowTint = floatArrayOf(0.018f, 0.0f, 0.030f),
+        shadowTint = floatArrayOf(0.034f, 0.016f, -0.006f),
         highlightTint = floatArrayOf(0.040f, 0.020f, -0.030f),
         vignette = 0.35f,
         grain = 0.070f,
         chromaNoise = 0.050f,
-        bloom = 0.32f,
-        bloomThreshold = 0.65f,
+        bloom = 0.40f,
+        bloomThreshold = 0.62f,
+        bloomTint = floatArrayOf(1.0f, 0.55f, 0.30f),
+        // soft old optics and flat local contrast
+        softness = 0.80f,
+        microContrast = 0.70f,
     )
 
     /** Cool, slightly green fluorescent look of Sony Cyber-shot style CCDs. */
     val CYBER = Preset(
         id = "cyber", name = "CYBER",
         exposure = 1.03f,
-        wb = floatArrayOf(0.94f, 1.02f, 1.06f),
+        wb = floatArrayOf(0.93f, 1.03f, 1.06f),
         mixer = floatArrayOf(
             1.06f, -0.04f, -0.02f,
-            -0.02f, 1.05f, -0.03f,
+            -0.03f, 1.07f, -0.02f,
             -0.04f, 0.10f, 0.94f,
         ),
         contrast = 0.38f,
@@ -155,26 +169,33 @@ object Presets {
         whitePoint = 0.92f,
         blackLift = 0.03f,
         saturation = 1.05f,
-        shadowTint = floatArrayOf(-0.015f, 0.015f, 0.030f),
-        highlightTint = floatArrayOf(0.0f, 0.012f, 0.010f),
+        shadowTint = floatArrayOf(-0.020f, 0.020f, 0.032f),
+        highlightTint = floatArrayOf(-0.004f, 0.016f, 0.016f),
         vignette = 0.25f,
         grain = 0.045f,
         chromaNoise = 0.035f,
         bloom = 0.25f,
         bloomThreshold = 0.72f,
+        // Zeiss-style crisp edges: sharper than the default
+        softness = 0.32f,
     )
 
     /** Black & white mode of the same camera. */
     val MONO = Preset(
         id = "mono", name = "B&W",
         exposure = 1.04f,
-        contrast = 0.45f,
+        mixer = floatArrayOf(
+            0.50f, 0.42f, 0.08f,
+            0.50f, 0.42f, 0.08f,
+            0.50f, 0.42f, 0.08f,
+        ),
+        contrast = 0.55f,
         gamma = 1.02f,
         whitePoint = 0.94f,
-        blackLift = 0.035f,
+        blackLift = 0.030f,
         highlightTint = floatArrayOf(0.012f, 0.006f, -0.010f),
         vignette = 0.32f,
-        grain = 0.070f,
+        grain = 0.075f,
         bloom = 0.22f,
         bloomThreshold = 0.72f,
         monochrome = true,
@@ -187,20 +208,20 @@ object Presets {
         wb = floatArrayOf(0.98f, 1.0f, 1.03f),
         mixer = floatArrayOf(
             1.08f, -0.06f, -0.02f,
-            -0.05f, 1.12f, -0.07f,
-            -0.03f, 0.06f, 0.97f,
+            -0.07f, 1.12f, -0.05f,
+            -0.04f, 0.10f, 0.94f,
         ),
         contrast = 0.40f,
         gamma = 1.0f,
-        whitePoint = 0.94f,
+        whitePoint = 0.97f,
         blackLift = 0.02f,
-        saturation = 1.16f,
+        saturation = 1.20f,
         shadowTint = floatArrayOf(-0.012f, 0.018f, 0.020f),
         highlightTint = floatArrayOf(0.012f, 0.004f, 0.006f),
         vignette = 0.20f,
         grain = 0.040f,
         chromaNoise = 0.030f,
-        bloom = 0.22f,
+        bloom = 0.20f,
         bloomThreshold = 0.72f,
     )
 
@@ -210,15 +231,15 @@ object Presets {
         exposure = 1.02f,
         wb = floatArrayOf(0.99f, 1.0f, 1.03f),
         mixer = floatArrayOf(
-            1.05f, -0.03f, -0.02f,
+            1.02f, -0.01f, -0.01f,
             -0.01f, 1.02f, -0.01f,
             -0.01f, 0.02f, 0.99f,
         ),
-        contrast = 0.46f,
-        gamma = 1.04f,
+        contrast = 0.42f,
+        gamma = 1.0f,
         whitePoint = 0.92f,
-        blackLift = 0.015f,
-        saturation = 0.98f,
+        blackLift = 0.022f,
+        saturation = 0.95f,
         shadowTint = floatArrayOf(0.0f, 0.006f, 0.022f),
         highlightTint = floatArrayOf(0.006f, 0.006f, 0.0f),
         vignette = 0.20f,
@@ -236,13 +257,13 @@ object Presets {
         mixer = floatArrayOf(
             1.16f, -0.11f, -0.05f,
             0.02f, 1.02f, -0.04f,
-            -0.04f, 0.02f, 1.02f,
+            -0.04f, 0.0f, 1.06f,
         ),
-        contrast = 0.34f,
+        contrast = 0.42f,
         gamma = 0.96f,
         whitePoint = 0.95f,
         blackLift = 0.03f,
-        saturation = 1.24f,
+        saturation = 1.30f,
         shadowTint = floatArrayOf(0.010f, 0.0f, 0.016f),
         highlightTint = floatArrayOf(0.028f, 0.018f, -0.018f),
         vignette = 0.24f,

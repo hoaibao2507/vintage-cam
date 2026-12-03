@@ -78,6 +78,47 @@ class FilterPreviewTest {
     }
 
     @Test
+    fun userSharpnessIsAnOffsetFromThePresetBase() {
+        val d = Look.DEFAULT_SOFTNESS
+        // untouched slider: the preset's own base
+        assertEquals(Presets.CYBER.softness, Look(Presets.CYBER).effectiveSoftness, 1e-6f)
+        assertEquals(Presets.MEMORY.softness, Look(Presets.MEMORY).effectiveSoftness, 1e-6f)
+        assertEquals(d, Look(Presets.IXUS).effectiveSoftness, 1e-6f)
+        // the slider moves every look the same distance from its own base
+        assertEquals(Presets.CYBER.softness + 0.1f, Look(Presets.CYBER, softness = d + 0.1f).effectiveSoftness, 1e-6f)
+        assertEquals(Presets.MEMORY.softness - 0.1f, Look(Presets.MEMORY, softness = d - 0.1f).effectiveSoftness, 1e-6f)
+        // ...and the sum stays inside 0..1
+        assertEquals(1f, Look(Presets.MEMORY, softness = 1f).effectiveSoftness, 1e-6f)
+        assertEquals(0f, Look(Presets.CYBER, softness = 0f).effectiveSoftness, 1e-6f)
+        // CYBER sharpens at the default setting, MEMORY blurs
+        assertTrue(Look(Presets.CYBER).softK > 0f)
+        assertTrue(Look(Presets.MEMORY).softK < 0f)
+    }
+
+    @Test
+    fun microContrastOnlyForLooksThatSetIt() {
+        assertTrue(Look(Presets.MEMORY).microK < -0.02f)
+        assertEquals(0f, Look(Presets.IXUS).microK, 0f)
+        assertEquals(0f, Look(Presets.MEMORY, intensity = 0f).microK, 0f)
+        // flattening mid-size detail lowers the local contrast of a textured image
+        val w = 400; val h = 400
+        fun texture() = IntArray(w * h) { i ->
+            val v = if (((i % w) / 6 + (i / w) / 6) % 2 == 0) 90 else 170
+            (0xff shl 24) or (v shl 16) or (v shl 8) or v
+        }
+        // total variation: how much neighbouring pixels differ, i.e. the local contrast
+        fun spread(px: IntArray): Long = (0 until px.size - 1).sumOf { i -> Math.abs((px[i] and 0xff) - (px[i + 1] and 0xff)).toLong() }
+        // two otherwise identical neutral looks: only the micro-contrast differs
+        val neutral = Preset(id = "n", name = "N")
+        val flatter = Preset(id = "f", name = "F", microContrast = 0.7f)
+        val plain = texture(); val flat = texture()
+        fun look(p: Preset) = Look(p, grain = false, vignette = false, glow = false, softness = 0.8f / 1.8f)
+        VintageEngine.process(plain, w, h, look(neutral), seed = 1, parallel = false)
+        VintageEngine.process(flat, w, h, look(flatter), seed = 1, parallel = false)
+        assertTrue("flattened ${spread(flat)} vs plain ${spread(plain)}", spread(flat) < spread(plain))
+    }
+
+    @Test
     fun softnessExtremesStayInRange() {
         for (s in floatArrayOf(0f, 1f)) {
             val px = gradient(300, 200)

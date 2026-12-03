@@ -37,19 +37,29 @@ object VintageEngine {
             val radius = max(1, look.softRadius(longSide).roundToInt())
             Softness.apply(px, w, h, k, radius, parallel)
         }
+        // wider mask on top: flattens (or boosts) mid-size detail, the micro-contrast of the optics
+        val microK = look.microK
+        // (not on tiny strips such as the look swatches: there is no mid-size detail to flatten)
+        if (abs(microK) > 0.02f && min(w, h) >= 16) {
+            val radius = max(1, look.microRadius(longSide).roundToInt())
+            Softness.apply(px, w, h, microK, radius, parallel)
+        }
         forRows(h, parallel) { y0, y1 -> colorPass(px, w, y0, y1, look) }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
         val fin = Finish(
             vignette = look.vignetteAmount(),
             bloom = glowAmount,
+            bloomTint = look.preset.bloomTint,
             grain = look.grainAmount(longSide),
             chroma = look.chromaAmount(longSide),
         )
         forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, fin, glow, seed) }
     }
 
-    private class Finish(val vignette: Float, val bloom: Float, val grain: Float, val chroma: Float)
+    private class Finish(
+        val vignette: Float, val bloom: Float, val bloomTint: FloatArray, val grain: Float, val chroma: Float,
+    )
 
     internal inline fun forRows(n: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
         if (!parallel || n < 64) {
@@ -139,6 +149,9 @@ object VintageEngine {
         val invCy = 1f / max(cy, 1f)
         val vig = f.vignette
         val bloom = f.bloom
+        val bloomR = bloom * f.bloomTint[0]
+        val bloomG = bloom * f.bloomTint[1]
+        val bloomB = bloom * f.bloomTint[2]
         val grain = f.grain
         val chroma = f.chroma
         val gs = FloatArray(3)
@@ -157,9 +170,9 @@ object VintageEngine {
 
                 if (glow != null) {
                     glow.sample(x, y, gs)
-                    r = 1f - (1f - r) * (1f - gs[0] * bloom)
-                    g = 1f - (1f - g) * (1f - gs[1] * bloom)
-                    b = 1f - (1f - b) * (1f - gs[2] * bloom)
+                    r = 1f - (1f - r) * (1f - gs[0] * bloomR)
+                    g = 1f - (1f - g) * (1f - gs[1] * bloomG)
+                    b = 1f - (1f - b) * (1f - gs[2] * bloomB)
                 }
 
                 if (vig > 0f) {

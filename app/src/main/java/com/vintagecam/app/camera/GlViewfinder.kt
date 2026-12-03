@@ -349,6 +349,11 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val blurPx = lk.softRadius(longSide) * 0.7f
             val blurX = step(blurPx / viewW, 0f)
             val blurY = step(0f, blurPx / viewH)
+            // micro-contrast: a wider mask, only for looks that set it (and not when the phone is warm)
+            val microK = if (q >= 1) 0f else lk.microK.let { if (abs(it) > 0.02f) it else 0f }
+            val microPx = lk.microRadius(longSide) * 0.7f
+            val microX = step(microPx / viewW, 0f)
+            val microY = step(0f, microPx / viewH)
             val bloom = if (q >= 2) 0f else lk.glowAmount()
             val useGlow = bloom > 0f && blurProgram != 0 && ensureGlowTargets()
 
@@ -389,9 +394,13 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform3f(u("uHighTint"), p.highlightTint[0], p.highlightTint[1], p.highlightTint[2])
             GLES20.glUniform1f(u("uIntensity"), lk.intensity)
             GLES20.glUniform1f(u("uSoftK"), softK)
+            GLES20.glUniform1f(u("uMicroK"), microK)
+            GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
+            GLES20.glUniform2f(u("uMicroY"), microY[0], microY[1])
             GLES20.glUniform2f(u("uBlurX"), blurX[0], blurX[1])
             GLES20.glUniform2f(u("uBlurY"), blurY[0], blurY[1])
             GLES20.glUniform1f(u("uBloom"), if (useGlow) bloom else 0f)
+            GLES20.glUniform3f(u("uBloomTint"), p.bloomTint[0], p.bloomTint[1], p.bloomTint[2])
             GLES20.glUniform1f(u("uBloomThr"), p.bloomThreshold)
             GLES20.glUniform1i(u("uGlow"), 4)
             if (useGlow) {
@@ -750,9 +759,13 @@ uniform vec3 uShadowTint;
 uniform vec3 uHighTint;
 uniform float uIntensity;
 uniform float uSoftK;
+uniform float uMicroK;
+uniform vec2 uMicroX;
+uniform vec2 uMicroY;
 uniform vec2 uBlurX;
 uniform vec2 uBlurY;
 uniform float uBloom;
+uniform vec3 uBloomTint;
 uniform float uBloomThr;
 uniform sampler2D uGlow;
 uniform vec2 uDownX;
@@ -830,13 +843,22 @@ void main() {
         b = (b + c) / 5.0;
         c = clamp(c + uSoftK * (c - b), 0.0, 1.0);
     }
+    if (uMicroK != 0.0) {
+        // wider unsharp mask, a 3x3 grid of taps: flattens (or boosts) mid-size detail
+        vec3 m = texture(uCam, vTex + uMicroX).rgb + texture(uCam, vTex - uMicroX).rgb
+               + texture(uCam, vTex + uMicroY).rgb + texture(uCam, vTex - uMicroY).rgb
+               + texture(uCam, vTex + uMicroX + uMicroY).rgb + texture(uCam, vTex + uMicroX - uMicroY).rgb
+               + texture(uCam, vTex - uMicroX + uMicroY).rgb + texture(uCam, vTex - uMicroX - uMicroY).rgb;
+        m = (m + c) / 9.0;
+        c = clamp(c + uMicroK * (c - m), 0.0, 1.0);
+    }
     vec3 col = grade(c);
 
     if (uBloom > 0.0) {
         // Like VintageEngine: graded highlights, downsampled and blurred wide (earlier passes).
         // The small target was drawn with GL's y-up rows; vUv runs top-down.
         vec3 glow = texture(uGlow, vec2(vUv.x, 1.0 - vUv.y)).rgb;
-        col = 1.0 - (1.0 - col) * (1.0 - glow * uBloom);
+        col = 1.0 - (1.0 - col) * (1.0 - glow * uBloomTint * uBloom);
     }
 
     if (uVignette > 0.0) {
