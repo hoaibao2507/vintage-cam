@@ -5,7 +5,7 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 ## Tính năng
 
 **Màu**
-- 8 tông màu:
+- 9 tông màu:
   - **IXUS**: vàng ấm ban ngày
   - **FLASH**: flash đêm, tương phản mạnh, góc tối
   - **MEMORY**: hổ phách, phai màu
@@ -13,6 +13,7 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
   - **FINEPIX**: xanh lá đặc trưng của Fuji
   - **COOLPIX**: trung tính, nét
   - **EASYSHARE**: ấm, rực rỡ
+  - **FRESH**: sáng, tươi, hợp chụp người (da sáng, môi hồng, trời không cháy)
   - **B&W**: đen trắng
 - Thanh cường độ riêng cho từng tông. Bật/tắt riêng hạt noise, vignette và glow.
 - Nhập LUT 3D `.cube` (từ Lightroom, Photoshop, Resolve…) làm tông màu riêng.

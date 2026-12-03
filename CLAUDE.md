@@ -22,7 +22,7 @@ The GPU approximates the CPU's box blurs with a few taps of matching spread (var
 
 ## Colour engine (`filter/`)
 
-- `Preset.kt`: `Preset` (one look's parameters) and `Presets` (the 8 built-in looks: IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, MONO/"B&W"; `ALL`, `byId`, `fromLut`, `warmUp`). Each look's KDoc states the camera character it aims for. These are the user's target descriptions, so keep them in sync when retuning.
+- `Preset.kt`: `Preset` (one look's parameters) and `Presets` (the 9 built-in looks: IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, MONO/"B&W"; `ALL`, `byId`, `fromLut`, `warmUp`). Each look's KDoc states the camera character it aims for. These are the user's target descriptions, so keep them in sync when retuning.
 - `ColorGrade.kt`: the colour pipeline per pixel (`apply`) and its bake into a 33³ LUT (`bake`). Steps: white balance × exposure → 3×3 channel mixer → **per-hue tune** → (mono) → tone curve (`Preset.tone`) → saturation → shadow/highlight tint.
   - `HueTune` / `HueBand`: 8 hue ranges in OkLCh (centres in `HueTune.CENTERS`: red 25°, orange 60°, yellow 105°, green 142°, aqua 195°, blue 255°, purple 295°, magenta 335°). Each band has hue shift (degrees), sat (relative chroma) and lum (relative lightness), blended smoothly between neighbours. The edit fades out for near-greys (`CHROMA_FULL`).
   - Added chroma is soft-limited toward the sRGB gamut edge, and boosts fade out above `HIGHLIGHT_KNEE`. Without this, bright yellows produced steep regions that a 33³ LUT cannot represent. Test `bakedLutMatchesThePipeline` guards it (p99 < 2 levels).

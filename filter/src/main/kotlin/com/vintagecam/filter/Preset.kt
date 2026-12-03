@@ -403,7 +403,62 @@ object Presets {
         aberration = 0.0008f,
     )
 
-    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, MONO)
+    /**
+     * Bright, flattering portrait look for cafés, meals and travel: clean luminous skin with a
+     * warm-neutral balance, lips and cheeks lifted to a soft pink instead of sinking dark, open
+     * shadows (no hollow eye sockets), a sky that keeps its blue and detail, clear aqua sea and
+     * fresh lime greens. Low contrast and soft local contrast flatter skin; the cool cast and
+     * heavy vignette of the other looks are left out on purpose.
+     */
+    val FRESH = Preset(
+        id = "fresh", name = "FRESH",
+        exposure = 1.08f,
+        wb = floatArrayOf(1.03f, 1.0f, 0.96f),
+        mixer = floatArrayOf(
+            1.03f, -0.02f, -0.01f,
+            -0.01f, 1.02f, -0.01f,
+            -0.02f, 0.02f, 1.0f,
+        ),
+        hues = HueTune(
+            // lips and cheeks: lighter but still lively, so the blush survives
+            red = HueBand(hue = 3f, sat = 0.06f, lum = 0.06f),
+            // skin: brighter and cleaner, never muddy or grey
+            orange = HueBand(sat = 0.03f, lum = 0.05f),
+            yellow = HueBand(hue = -2f, sat = 0.02f, lum = 0.02f),
+            // fresh lime foliage
+            green = HueBand(hue = -5f, sat = 0.06f, lum = 0.02f),
+            // clear sea water
+            aqua = HueBand(sat = 0.15f, lum = 0.03f),
+            // sky: a touch deeper so it holds its blue next to bright skin
+            blue = HueBand(hue = 2f, sat = 0.12f, lum = -0.05f),
+            magenta = HueBand(sat = 0.04f, lum = 0.03f),
+        ),
+        contrast = 0.22f,
+        // < 1 lifts the mid-tones and the shadows together, which opens the eye area
+        gamma = 0.90f,
+        whitePoint = 1.0f,
+        blackLift = 0.022f,
+        // a hair under full white so skin and cloud highlights roll off instead of clipping
+        whiteLevel = 0.985f,
+        saturation = 1.10f,
+        shadowTint = floatArrayOf(0.012f, 0.006f, 0.0f),
+        highlightTint = floatArrayOf(0.008f, 0.004f, -0.002f),
+        vignette = 0.08f,
+        grain = 0.030f,
+        chromaNoise = 0.020f,
+        // glow only from real light sources (lamps, sun through leaves, water sparkle), not from
+        // whole areas of sky, sand or a white shirt
+        bloom = 0.26f,
+        bloomThreshold = 0.80f,
+        bloomTint = floatArrayOf(1.0f, 0.88f, 0.74f),
+        // soft enough for skin, still crisp enough for wide scenes
+        softness = 0.48f,
+        microContrast = 0.85f,
+        edgeSoftness = 0.15f,
+        aberration = 0.0005f,
+    )
+
+    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, MONO)
 
     fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
 
