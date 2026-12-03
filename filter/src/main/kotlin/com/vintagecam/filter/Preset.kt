@@ -412,8 +412,8 @@ object Presets {
      */
     val FRESH = Preset(
         id = "fresh", name = "FRESH",
-        exposure = 1.08f,
-        wb = floatArrayOf(1.03f, 1.0f, 0.96f),
+        exposure = 1.04f,
+        wb = floatArrayOf(1.02f, 1.0f, 0.98f),
         mixer = floatArrayOf(
             1.03f, -0.02f, -0.01f,
             -0.01f, 1.02f, -0.01f,
@@ -421,9 +421,9 @@ object Presets {
         ),
         hues = HueTune(
             // lips and cheeks: lighter but still lively, so the blush survives
-            red = HueBand(hue = 3f, sat = 0.06f, lum = 0.06f),
+            red = HueBand(hue = 3f, sat = 0.06f, lum = 0.05f),
             // skin: brighter and cleaner, never muddy or grey
-            orange = HueBand(sat = 0.03f, lum = 0.05f),
+            orange = HueBand(sat = 0.03f, lum = 0.04f),
             yellow = HueBand(hue = -2f, sat = 0.02f, lum = 0.02f),
             // fresh lime foliage
             green = HueBand(hue = -5f, sat = 0.06f, lum = 0.02f),
@@ -433,23 +433,23 @@ object Presets {
             blue = HueBand(hue = 2f, sat = 0.12f, lum = -0.05f),
             magenta = HueBand(sat = 0.04f, lum = 0.03f),
         ),
-        contrast = 0.22f,
+        contrast = 0.18f,
         // < 1 lifts the mid-tones and the shadows together, which opens the eye area
-        gamma = 0.90f,
+        gamma = 0.92f,
         whitePoint = 1.0f,
         blackLift = 0.022f,
         // a hair under full white so skin and cloud highlights roll off instead of clipping
-        whiteLevel = 0.985f,
+        whiteLevel = 0.97f,
         saturation = 1.10f,
         shadowTint = floatArrayOf(0.012f, 0.006f, 0.0f),
-        highlightTint = floatArrayOf(0.008f, 0.004f, -0.002f),
+        highlightTint = floatArrayOf(0.004f, 0.003f, 0.0f),
         vignette = 0.08f,
         grain = 0.030f,
         chromaNoise = 0.020f,
         // glow only from real light sources (lamps, sun through leaves, water sparkle), not from
         // whole areas of sky, sand or a white shirt
-        bloom = 0.26f,
-        bloomThreshold = 0.80f,
+        bloom = 0.22f,
+        bloomThreshold = 0.82f,
         bloomTint = floatArrayOf(1.0f, 0.88f, 0.74f),
         // soft enough for skin, still crisp enough for wide scenes
         softness = 0.48f,
