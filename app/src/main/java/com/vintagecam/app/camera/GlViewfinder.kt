@@ -53,6 +53,20 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     /** RGB (0..1) painted outside the rounded corners; should match the page background. */
     @Volatile var outsideColor: FloatArray = floatArrayOf(0f, 0f, 0f)
 
+    /**
+     * Glass panels laid over the picture, as x0, y0, x1, y1, corner radius per panel (view pixels,
+     * top-left origin). The picture behind each is replaced by a blurred copy, so the panel looks
+     * frosted. Skipped when the phone runs warm.
+     */
+    @Volatile private var frostRects: FloatArray = FloatArray(0)
+
+    fun setFrostRects(rects: FloatArray) {
+        if (!rects.contentEquals(frostRects)) {
+            frostRects = rects
+            requestRender()
+        }
+    }
+
     /** Called on the main thread if OpenGL setup fails, so the app can fall back to LCD mode. */
     var onError: ((String) -> Unit)? = null
 
@@ -144,6 +158,16 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var glowOk = false
         private var blurK = 0f
 
+        // Frost: the graded picture, tiny and blurred, for the glass panels to show.
+        private val frostTex = IntArray(2)
+        private val frostFbo = IntArray(2)
+        private var frostW = 0
+        private var frostH = 0
+        private var frostOk = false
+        private var frostBlurK = 0f
+        private val frostRectBuf = FloatArray(MAX_FROST * 4)
+        private val frostRadBuf = FloatArray(MAX_FROST)
+
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             try {
                 // A new EGL context: everything from a previous one is gone.
@@ -157,6 +181,11 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 glowW = 0
                 glowH = 0
                 glowOk = false
+                frostTex.fill(0)
+                frostFbo.fill(0)
+                frostW = 0
+                frostH = 0
+                frostOk = false
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 aPos = GLES20.glGetAttribLocation(program, "aPos")
                 // Without the blur program the viewfinder still works, just without glow.
@@ -401,7 +430,49 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[0])
             }
 
-            // 3. the picture, one sample of the blurred glow per pixel
+            // 3. frost for the glass panels: the graded picture, tiny, blurred twice over
+            val rects = frostRects
+            val panels = min(rects.size / 5, MAX_FROST)
+            val useFrost = panels > 0 && q == 0 && blurProgram != 0 && ensureFrostTargets()
+            if (useFrost) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frostFbo[0])
+                GLES20.glViewport(0, 0, frostW, frostH)
+                val fx = step(0.5f / frostW, 0f)
+                val fy = step(0f, 0.5f / frostH)
+                GLES20.glUniform2f(u("uDownX"), fx[0], fx[1])
+                GLES20.glUniform2f(u("uDownY"), fy[0], fy[1])
+                GLES20.glUniform1i(u("uPass"), 2)
+                drawQuad(aPos)
+                repeat(2) {
+                    blur(frostTex[0], frostFbo[1], 1f / frostW, 0f, frostW, frostH, frostBlurK)
+                    blur(frostTex[1], frostFbo[0], 0f, 1f / frostH, frostW, frostH, frostBlurK)
+                }
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glUseProgram(program)
+                // blur() borrowed unit 4: give the glow its texture back
+                if (useGlow) {
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[0])
+                }
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE5)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, frostTex[0])
+                for (i in 0 until panels) {
+                    // view pixels → surface pixels (the surface may be rendered smaller)
+                    frostRectBuf[i * 4] = rects[i * 5] * surfaceScale
+                    frostRectBuf[i * 4 + 1] = rects[i * 5 + 1] * surfaceScale
+                    frostRectBuf[i * 4 + 2] = rects[i * 5 + 2] * surfaceScale
+                    frostRectBuf[i * 4 + 3] = rects[i * 5 + 3] * surfaceScale
+                    frostRadBuf[i] = rects[i * 5 + 4] * surfaceScale
+                }
+                GLES20.glUniform4fv(u("uFrostRect[0]"), panels, frostRectBuf, 0)
+                GLES20.glUniform1fv(u("uFrostRad[0]"), panels, frostRadBuf, 0)
+            }
+            GLES20.glUniform1i(u("uFrost"), 5)
+            GLES20.glUniform1i(u("uFrostN"), if (useFrost) panels else 0)
+
+            // 4. the picture, one sample of the blurred glow per pixel
             GLES20.glViewport(0, 0, viewW, viewH)
             GLES20.glUniform1i(u("uPass"), 0)
             drawQuad(aPos)
@@ -414,17 +485,58 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glDisableVertexAttribArray(attr)
         }
 
-        /** One direction of the glow's Gaussian blur, from texture [src] into framebuffer [dstFbo]. */
-        private fun blur(src: Int, dstFbo: Int, du: Float, dv: Float) {
+        /**
+         * One direction of a Gaussian blur, from texture [src] into framebuffer [dstFbo], which is
+         * [w] × [h] pixels. Defaults to the glow targets.
+         */
+        private fun blur(src: Int, dstFbo: Int, du: Float, dv: Float, w: Int = glowW, h: Int = glowH, k: Float = blurK) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, dstFbo)
-            GLES20.glViewport(0, 0, glowW, glowH)
+            GLES20.glViewport(0, 0, w, h)
             GLES20.glUseProgram(blurProgram)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, src)
             GLES20.glUniform1i(bSrc, 4)
             GLES20.glUniform2f(bStep, du * BLUR_TAP_SPACING, dv * BLUR_TAP_SPACING)
-            GLES20.glUniform1f(bK, blurK)
+            GLES20.glUniform1f(bK, k)
             drawQuad(bPos)
+        }
+
+        /**
+         * (Re)creates the two frost targets: [FROST_SHORT_SIDE] px on the short side, plenty for
+         * something that is blurred anyway. Returns false if unsupported.
+         */
+        private fun ensureFrostTargets(): Boolean {
+            val s = FROST_SHORT_SIDE.toFloat() / max(1, min(viewW, viewH))
+            val w = max(8, (viewW * s).toInt())
+            val h = max(8, (viewH * s).toInt())
+            if (frostTex[0] != 0 && w == frostW && h == frostH) return frostOk
+            if (frostTex[0] == 0) {
+                GLES20.glGenTextures(2, frostTex, 0)
+                GLES20.glGenFramebuffers(2, frostFbo, 0)
+            }
+            var ok = true
+            for (i in 0 until 2) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, frostTex[i])
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+                )
+                setLinearClamp(GLES20.GL_TEXTURE_2D)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frostFbo[i])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, frostTex[i], 0,
+                )
+                ok = ok && GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            frostW = w
+            frostH = h
+            frostOk = ok
+            // σ ≈ 2.5 taps (5 texels); two rounds of it make the wide, milky blur of frosted glass
+            val sigmaTaps = 2.5f
+            frostBlurK = 1f / (2f * sigmaTaps * sigmaTaps)
+            if (!ok) Log.w(TAG, "frost targets incomplete: glass panels stay unblurred")
+            return ok
         }
 
         /**
@@ -518,6 +630,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         /** Short side of the glow targets, as the CPU engine's glow map. */
         const val GLOW_SHORT_SIDE = 160
+        /** Short side of the frost targets. */
+        const val FROST_SHORT_SIDE = 72
+        /** Most glass panels frosted at once; the shader has the same limit. */
+        const val MAX_FROST = 4
         /** Glow blur taps sit this many texels apart (bilinear filtering fills the gaps). */
         const val BLUR_TAP_SPACING = 2f
 
@@ -650,6 +766,10 @@ uniform float uChroma;
 uniform vec2 uViewSize;
 uniform float uSeed;
 uniform bool uUseStamp;
+uniform sampler2D uFrost;
+uniform int uFrostN;
+uniform vec4 uFrostRect[4];
+uniform float uFrostRad[4];
 
 float curve(float x) {
     return texture(uCurve, vec2(clamp(x, 0.0, 1.0) * (1023.0 / 1024.0) + 0.5 / 1024.0, 0.5)).r;
@@ -691,6 +811,15 @@ void main() {
         outColor = vec4(g * k, 1.0);
         return;
     }
+    if (uPass == 2) {
+        // Frost source, drawn into a small target: the graded picture, nothing else.
+        vec3 s = 0.25 * (texture(uCam, vTex + uDownX + uDownY).rgb
+                       + texture(uCam, vTex + uDownX - uDownY).rgb
+                       + texture(uCam, vTex - uDownX + uDownY).rgb
+                       + texture(uCam, vTex - uDownX - uDownY).rgb);
+        outColor = vec4(grade(s), 1.0);
+        return;
+    }
 
     vec3 c = texture(uCam, vTex).rgb;
     if (uSoftK != 0.0) {
@@ -729,6 +858,23 @@ void main() {
             col.b += u4 * k;
             col.g -= (u3 + u4) * k * 0.4;
         }
+    }
+
+    if (uFrostN > 0) {
+        // Glass panels: the blurred picture, a touch richer, instead of the sharp one.
+        vec2 fp = vUv * uViewSize;
+        vec3 fb = texture(uFrost, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+        fb = mix(vec3(luma(fb)), fb, 1.3) * 0.82 + 0.03;
+        float fm = 0.0;
+        for (int i = 0; i < 4; i++) {
+            if (i >= uFrostN) break;
+            vec4 r = uFrostRect[i];
+            vec2 hs = 0.5 * (r.zw - r.xy);
+            vec2 q = abs(fp - 0.5 * (r.xy + r.zw)) - (hs - vec2(uFrostRad[i]));
+            float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uFrostRad[i];
+            fm = max(fm, 1.0 - smoothstep(-1.0, 1.0, d));
+        }
+        col = mix(col, fb, fm);
     }
 
     if (uUseStamp) {

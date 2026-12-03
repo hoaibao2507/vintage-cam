@@ -180,7 +180,7 @@ fun PhotoViewer(
                         if (saving) "Đang lưu…" else "${pager.currentPage + 1} / ${photos.size}",
                         style = Spec.copy(color = if (saving) AccentBright else TextPrimary),
                         modifier = Modifier
-                            .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 8.dp)
+                            .glass(RoundedCornerShape(50), GlassTone.DARK)
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                     Spacer(Modifier.weight(1f))
@@ -220,7 +220,7 @@ fun PhotoViewer(
                     style = UiLabel,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .glass(RoundedCornerShape(20.dp), GlassTone.DARK, elevation = 8.dp)
+                        .glass(RoundedCornerShape(22.dp), GlassTone.DARK)
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }

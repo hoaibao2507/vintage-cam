@@ -67,6 +67,7 @@ import androidx.compose.material.icons.outlined.FlashAuto
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material.icons.outlined.GridOn
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -83,11 +84,10 @@ import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,8 +113,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,11 +132,13 @@ import com.vintagecam.app.camera.LutStore
 import com.vintagecam.app.camera.PhotoDeveloper
 import com.vintagecam.app.camera.PowerGuard
 import com.vintagecam.app.camera.VintageCamera
+import com.vintagecam.app.settings.AppSettings
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.SettingsStore
 import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.settings.WhiteBalance
 import com.vintagecam.app.update.AppUpdater
+import com.vintagecam.filter.Look
 import com.vintagecam.filter.Preset
 import com.vintagecam.filter.Presets
 import kotlinx.coroutines.Dispatchers
@@ -180,6 +185,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     var countdown by remember { mutableIntStateOf(0) }
     var screenFlash by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf(Drawer.NONE) }
+    var tuneOpen by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var lutToDelete by remember { mutableStateOf<Preset?>(null) }
     var flipTurns by remember { mutableIntStateOf(0) }
@@ -199,6 +205,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     fun openViewer(index: Int) {
         if (photos.isEmpty()) return
         drawer = Drawer.NONE
+        tuneOpen = false
         viewerStart = index
         viewerOpen = true
         scope.launch { refreshPhotos() }
@@ -290,6 +297,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         if (busy) return@shoot
         busy = true
         drawer = Drawer.NONE
+        tuneOpen = false
         val cfg = s
         val useScreenFlash = lens == CameraSelector.LENS_FACING_FRONT && cfg.flash != ImageCapture.FLASH_MODE_OFF
         scope.launch {
@@ -387,314 +395,257 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         }
     }
 
-    // A faint warm light behind the glass, tinted by the current look.
+    // Soft pools of light behind the glass: the look's own colour, amber, and a cool shadow.
     val ambient by animateColorAsState(PresetSwatch.ambient(preset), tween(600), label = "ambient")
     val haptic = rememberHaptic()
+    // The glass panels over the picture register here; the GPU viewfinder frosts what is behind them.
+    val frost = remember { FrostRegistry() }
+    var glOrigin by remember { mutableStateOf(Offset.Zero) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .drawBehind {
-                drawRect(CanvasColor)
-                // the look's colour glowing behind the viewfinder…
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(ambient.copy(alpha = 0.12f), Color.Transparent),
-                        center = Offset(size.width / 2f, size.height * 0.4f),
-                        radius = size.maxDimension * 0.6f,
-                    )
-                )
-                // …and a pool of aqua light under the controls
-                drawRect(
-                    Brush.radialGradient(
-                        listOf(Accent.copy(alpha = 0.09f), Color.Transparent),
-                        center = Offset(size.width / 2f, size.height * 1.02f),
-                        radius = size.width * 0.95f,
-                    )
-                )
-            },
-    ) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+    fun toggleTune() {
+        haptic(false)
+        tuneOpen = !tuneOpen
+        if (!tuneOpen) drawer = Drawer.NONE
+    }
 
-            // ── top utility bar ───────────────────────────────────────
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GlassGroup {
-                    GroupIconButton(
-                        icon = flashIcon(s.flash),
-                        contentDescription = "Flash",
-                        active = s.flash != ImageCapture.FLASH_MODE_OFF,
+    CompositionLocalProvider(LocalFrost provides frost) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(CanvasColor)
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(ambient.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.34f),
+                            radius = size.maxDimension * 0.55f,
+                        )
+                    )
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(Accent.copy(alpha = 0.16f), Color.Transparent),
+                            center = Offset(size.width * 0.95f, size.height * 0.98f),
+                            radius = size.width,
+                        )
+                    )
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(Color(0xFF5B7CFF).copy(alpha = 0.14f), Color.Transparent),
+                            center = Offset(0f, size.height * 0.86f),
+                            radius = size.width * 0.95f,
+                        )
+                    )
+                },
+        ) {
+            Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+
+                // ── the picture, with every control floating on it ─────────
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .aspectRatio(s.ratio.portrait)
+                            .clip(RoundedCornerShape(ViewfinderCorner))
+                            .viewfinderGestures(cam)
+                            .onGloballyPositioned { glOrigin = it.positionInRoot() },
                     ) {
-                        haptic(false)
-                        val next = nextFlash(s.flash)
-                        store.update { it.copy(flash = next) }
-                        showHint(flashLabel(next, front))
-                    }
-                    GroupIconButton(
-                        icon = if (s.timer > 0) Icons.Outlined.Timer else Icons.Outlined.TimerOff,
-                        contentDescription = "Hẹn giờ",
-                        active = s.timer > 0,
-                        badge = if (s.timer > 0) "${s.timer}" else null,
-                    ) {
-                        haptic(false)
-                        val next = when (s.timer) { 0 -> 3; 3 -> 10; else -> 0 }
-                        store.update { it.copy(timer = next) }
-                        showHint(if (next == 0) "Hẹn giờ: tắt" else "Hẹn giờ ${next}s")
-                    }
-                    GroupIconButton(Icons.Outlined.GridOn, "Lưới bố cục", active = s.grid) {
-                        haptic(false)
-                        store.update { it.copy(grid = !it.grid) }
-                        showHint(if (!s.grid) "Lưới: bật" else "Lưới: tắt")
+                        if (smooth) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    GlViewfinder(ctx).also { v ->
+                                        v.cornerRadiusPx = ViewfinderCorner.value * ctx.resources.displayMetrics.density
+                                        v.outsideColor = floatArrayOf(CanvasColor.red, CanvasColor.green, CanvasColor.blue)
+                                        v.onError = { msg ->
+                                            message = msg
+                                            store.update { it.copy(viewfinder = ViewfinderMode.LCD) }
+                                        }
+                                        glView = v
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                                update = { v ->
+                                    v.look = look
+                                    v.mirror = front
+                                    v.stamp = stamp?.let { GlViewfinder.Stamp(it.text(), it.color) }
+                                    v.setFrostRects(frost.toArray(glOrigin))
+                                },
+                                onRelease = { if (glView === it) glView = null },
+                            )
+                        } else {
+                            LcdPreview(cam)
+                        }
+                        if (s.grid) GridOverlay()
+                        FocusIndicator()
+
+                        // hairline that separates the picture from the canvas
+                        Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
+
+                        // top: four controls in one frosted capsule
+                        GlassGroup(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).frosted("top")) {
+                            GroupIconButton(
+                                icon = flashIcon(s.flash),
+                                contentDescription = "Flash",
+                                active = s.flash != ImageCapture.FLASH_MODE_OFF,
+                            ) {
+                                haptic(false)
+                                val next = nextFlash(s.flash)
+                                store.update { it.copy(flash = next) }
+                                showHint(flashLabel(next, front))
+                            }
+                            GroupIconButton(
+                                icon = if (s.timer > 0) Icons.Outlined.Timer else Icons.Outlined.TimerOff,
+                                contentDescription = "Hẹn giờ",
+                                active = s.timer > 0,
+                                badge = if (s.timer > 0) "${s.timer}" else null,
+                            ) {
+                                haptic(false)
+                                val next = when (s.timer) { 0 -> 3; 3 -> 10; else -> 0 }
+                                store.update { it.copy(timer = next) }
+                                showHint(if (next == 0) "Hẹn giờ: tắt" else "Hẹn giờ ${next}s")
+                            }
+                            GroupIconButton(Icons.Outlined.Tune, "Chỉnh ảnh", active = tuneOpen) { toggleTune() }
+                            val update by AppUpdater.state.collectAsStateWithLifecycle()
+                            Box {
+                                GroupIconButton(Icons.Outlined.Settings, "Cài đặt") { showSettings = true }
+                                if (update is AppUpdater.State.Available) {
+                                    Box(Modifier.align(Alignment.TopEnd).padding(9.dp).size(7.dp).clip(CircleShape).background(Accent))
+                                }
+                            }
+                        }
+
+                        UpdateBanner(Modifier.align(Alignment.TopCenter).padding(top = 64.dp))
+
+                        // short feedback after toggling a control
+                        // (fully qualified: the outer Column's scope would otherwise be picked)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = hint != null,
+                            enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { -it / 2 },
+                            exit = fadeOut(uiTween()),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 116.dp),
+                        ) {
+                            Text(
+                                hint ?: "",
+                                style = UiLabel,
+                                modifier = Modifier
+                                    .frosted("hint")
+                                    .glass(RoundedCornerShape(50), GlassTone.DARK)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
+
+                        if (countdown > 0) {
+                            Text("$countdown", style = LcdBig, modifier = Modifier.align(Alignment.Center))
+                        }
+                        PresetNameFlash(preset.name, Modifier.align(Alignment.Center))
+                        (importing ?: message)?.let {
+                            Text(
+                                it,
+                                style = UiLabel,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(28.dp)
+                                    .glass(RoundedCornerShape(22.dp), GlassTone.DARK)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                            )
+                        }
+
+                        // bottom: zoom steps, and the tune panel when it is open
+                        Column(
+                            Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp).padding(bottom = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            ZoomCapsule(cam, haptic, Modifier)
+                            AnimatedVisibility(
+                                visible = tuneOpen,
+                                enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { it / 3 },
+                                exit = fadeOut(uiTween()) + slideOutVertically(uiTween()) { it / 3 },
+                            ) {
+                                TunePanel(
+                                    s = s,
+                                    look = look,
+                                    preset = preset,
+                                    store = store,
+                                    drawer = drawer,
+                                    onDrawer = { drawer = it },
+                                    haptic = haptic,
+                                    showHint = ::showHint,
+                                    onImport = {
+                                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                )
+                            }
+                        }
+
+                        // shutter dim, read in the draw phase only
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
                     }
                 }
-                Spacer(Modifier.weight(1f))
-                GlassGroup {
-                    GroupIconButton(Icons.Outlined.PhotoLibrary, "Áp màu cho ảnh có sẵn") {
-                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    val update by AppUpdater.state.collectAsStateWithLifecycle()
-                    Box {
-                        GroupIconButton(Icons.Outlined.Settings, "Cài đặt") { showSettings = true }
-                        if (update is AppUpdater.State.Available) {
-                            Box(Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp).clip(CircleShape).background(Accent))
+
+                // ── dock: the looks, then the shutter row ─────────────────
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .padding(bottom = 8.dp)
+                        .glass(RoundedCornerShape(34.dp), GlassTone.CLEAR)
+                        .padding(top = 6.dp, bottom = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    PresetCarousel(
+                        presets = allPresets,
+                        selectedId = preset.id,
+                        onSelect = { p -> store.update { it.copy(presetId = p.id) } },
+                        // tapping the look in the middle opens its strength slider
+                        onTapSelected = {
+                            haptic(false)
+                            if (tuneOpen && drawer == Drawer.INTENSITY) {
+                                tuneOpen = false
+                                drawer = Drawer.NONE
+                            } else {
+                                tuneOpen = true
+                                drawer = Drawer.INTENSITY
+                            }
+                        },
+                        onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 26.dp).padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Thumbnail(photos.firstOrNull(), saving = pendingSaves > 0) { openViewer(0) }
+                        Spacer(Modifier.weight(1f))
+                        ShutterButton(enabled = !busy && importing == null, countdown = countdown, onClick = shoot)
+                        Spacer(Modifier.weight(1f))
+                        FlipCameraButton(flipTurns) {
+                            haptic(false)
+                            flipTurns++
+                            lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
+                            else CameraSelector.LENS_FACING_BACK
                         }
                     }
                 }
             }
 
-            // ── live viewfinder ───────────────────────────────────────
-            Box(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
+            // Front-camera "flash": the whole screen turns white for the shot.
+            if (screenFlash) Box(Modifier.fillMaxSize().background(Color.White))
+
+            // The photos, viewed in the app; it grows out of the thumbnail in the bottom-left corner.
+            // (fully qualified, like above: keeps the call unscoped)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = viewerOpen && photos.isNotEmpty(),
+                enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.88f, transformOrigin = ThumbOrigin),
+                exit = fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 0.92f, transformOrigin = ThumbOrigin),
             ) {
-                Box(
-                    Modifier
-                        .aspectRatio(s.ratio.portrait)
-                        .clip(RoundedCornerShape(ViewfinderCorner))
-                        .viewfinderGestures(cam),
-                ) {
-                    if (smooth) {
-                        AndroidView(
-                            factory = { ctx ->
-                                GlViewfinder(ctx).also { v ->
-                                    v.cornerRadiusPx = ViewfinderCorner.value * ctx.resources.displayMetrics.density
-                                    v.outsideColor = floatArrayOf(CanvasColor.red, CanvasColor.green, CanvasColor.blue)
-                                    v.onError = { msg ->
-                                        message = msg
-                                        store.update { it.copy(viewfinder = ViewfinderMode.LCD) }
-                                    }
-                                    glView = v
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                            update = { v ->
-                                v.look = look
-                                v.mirror = front
-                                v.stamp = stamp?.let { GlViewfinder.Stamp(it.text(), it.color) }
-                            },
-                            onRelease = { if (glView === it) glView = null },
-                        )
-                    } else {
-                        LcdPreview(cam)
-                    }
-                    if (s.grid) GridOverlay()
-                    FocusIndicator()
-
-                    // thin rim that separates the picture from the canvas
-                    Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
-
-                    // spec badge, top-left
-                    Text(
-                        "${s.resolution.label} · ${s.ratio.label}",
-                        style = Spec.copy(fontSize = 11.sp),
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(12.dp)
-                            .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 4.dp)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-
-                    ZoomCapsule(cam, haptic, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
-
-                    // short feedback after toggling a control
-                    // (fully qualified: the outer Column's scope would otherwise be picked)
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = hint != null,
-                        enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { -it / 2 },
-                        exit = fadeOut(uiTween()),
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 48.dp),
-                    ) {
-                        Text(
-                            hint ?: "",
-                            style = UiLabel,
-                            modifier = Modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(horizontal = 14.dp, vertical = 7.dp),
-                        )
-                    }
-
-                    if (countdown > 0) {
-                        Text("$countdown", style = LcdBig, modifier = Modifier.align(Alignment.Center))
-                    }
-                    PresetNameFlash(preset.name, Modifier.align(Alignment.Center))
-                    (importing ?: message)?.let {
-                        Text(
-                            it,
-                            style = UiLabel,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(28.dp)
-                                .glass(RoundedCornerShape(20.dp), GlassTone.DARK)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
-                    }
-                    // shutter dim, read in the draw phase only
-                    Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
-                }
-
-                UpdateBanner(Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+                PhotoViewer(
+                    photos = photos,
+                    startIndex = viewerStart,
+                    onClose = { viewerOpen = false },
+                    onDeleted = { p -> photos = photos.filterNot { it.key == p.key } },
+                )
             }
-
-            // ── control dock ──────────────────────────────────────────
-            Spacer(Modifier.height(2.dp))
-            PresetCarousel(
-                presets = allPresets,
-                selectedId = preset.id,
-                onSelect = { p -> store.update { it.copy(presetId = p.id) } },
-                // tapping the look in the middle opens its strength slider
-                onTapSelected = {
-                    haptic(false)
-                    drawer = if (drawer == Drawer.INTENSITY) Drawer.NONE else Drawer.INTENSITY
-                },
-                onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
-            )
-
-            // slider for EV / look strength, right above the tools
-            AnimatedVisibility(
-                visible = drawer != Drawer.NONE,
-                enter = expandVertically(uiTween()) + fadeIn(uiTween()),
-                exit = shrinkVertically(uiTween()) + fadeOut(uiTween()),
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 8.dp)
-                        .padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (drawer == Drawer.EV) {
-                        Text("EV", style = UiCaption)
-                        Slider(
-                            value = s.ev,
-                            onValueChange = { v -> store.update { it.copy(ev = (v * 3).roundToInt() / 3f) } },
-                            valueRange = -2f..2f,
-                            steps = 11,
-                            colors = sliderColors(),
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        )
-                        Text(evLabel(s.ev), style = Spec.copy(color = Accent), modifier = Modifier.width(38.dp))
-                    } else {
-                        Text("Màu", style = UiCaption)
-                        Slider(
-                            value = look.intensity,
-                            onValueChange = { v ->
-                                store.update { it.copy(intensities = it.intensities + (preset.id to (v * 20).roundToInt() / 20f)) }
-                            },
-                            valueRange = 0f..1f,
-                            colors = sliderColors(),
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        )
-                        Text("${(look.intensity * 100).roundToInt()}%", style = Spec.copy(color = Accent), modifier = Modifier.width(38.dp))
-                    }
-                }
-            }
-
-            // quick tools: icons, with a short value only where it carries information
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ToolPill(
-                    Icons.Outlined.Exposure, "Bù sáng", value = evLabel(s.ev),
-                    active = abs(s.ev) > 0.01f, open = drawer == Drawer.EV,
-                ) {
-                    haptic(false)
-                    drawer = if (drawer == Drawer.EV) Drawer.NONE else Drawer.EV
-                }
-                ToolPill(
-                    Icons.Outlined.Tune, "Độ đậm màu", value = "${(look.intensity * 100).roundToInt()}%",
-                    active = look.intensity < 0.99f, open = drawer == Drawer.INTENSITY,
-                ) {
-                    haptic(false)
-                    drawer = if (drawer == Drawer.INTENSITY) Drawer.NONE else Drawer.INTENSITY
-                }
-                ToolPill(Icons.Outlined.AspectRatio, "Tỉ lệ khung", value = s.ratio.label) {
-                    haptic(false)
-                    val next = AspectRatio.entries[(s.ratio.ordinal + 1) % AspectRatio.entries.size]
-                    store.update { it.copy(ratio = next) }
-                    showHint("Tỉ lệ ${next.label}")
-                }
-                ToolPill(wbIcon(s.wb), "Cân bằng trắng", active = s.wb != WhiteBalance.AUTO) {
-                    haptic(false)
-                    val next = WhiteBalance.entries[(s.wb.ordinal + 1) % WhiteBalance.entries.size]
-                    store.update { it.copy(wb = next) }
-                    showHint("Cân bằng trắng: ${if (next == WhiteBalance.AUTO) "tự động" else next.label}")
-                }
-                ToolPill(Icons.Outlined.CalendarToday, "In ngày", active = s.dateOn) {
-                    haptic(false)
-                    store.update { it.copy(dateOn = !it.dateOn) }
-                    showHint(if (!s.dateOn) "In ngày: bật" else "In ngày: tắt")
-                }
-                ToolPill(
-                    Icons.Outlined.BurstMode, "Chụp liên tiếp", active = s.burst > 1,
-                    badge = if (s.burst > 1) "×${s.burst}" else null,
-                ) {
-                    haptic(false)
-                    val next = when (s.burst) { 1 -> 3; 3 -> 5; else -> 1 }
-                    store.update { it.copy(burst = next) }
-                    showHint(if (next == 1) "Chụp đơn" else "Chụp liên tiếp ×$next")
-                }
-            }
-
-            // ── shutter row ───────────────────────────────────────────
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Thumbnail(photos.firstOrNull(), saving = pendingSaves > 0) { openViewer(0) }
-                Spacer(Modifier.weight(1f))
-                ShutterButton(enabled = !busy && importing == null, countdown = countdown, onClick = shoot)
-                Spacer(Modifier.weight(1f))
-                FlipCameraButton(flipTurns) {
-                    haptic(false)
-                    flipTurns++
-                    lens = if (lens == CameraSelector.LENS_FACING_BACK) CameraSelector.LENS_FACING_FRONT
-                    else CameraSelector.LENS_FACING_BACK
-                }
-            }
-        }
-
-        // Front-camera "flash": the whole screen turns white for the shot.
-        if (screenFlash) Box(Modifier.fillMaxSize().background(Color.White))
-
-        // The photos, viewed in the app; it grows out of the thumbnail in the bottom-left corner.
-        // (fully qualified, like above: keeps the call unscoped)
-        androidx.compose.animation.AnimatedVisibility(
-            visible = viewerOpen && photos.isNotEmpty(),
-            enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.88f, transformOrigin = ThumbOrigin),
-            exit = fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 0.92f, transformOrigin = ThumbOrigin),
-        ) {
-            PhotoViewer(
-                photos = photos,
-                startIndex = viewerStart,
-                onClose = { viewerOpen = false },
-                onDeleted = { p -> photos = photos.filterNot { it.key == p.key } },
-            )
         }
     }
 
@@ -724,6 +675,115 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             },
             dismissButton = { TextButton(onClick = { lutToDelete = null }) { Text("Hủy", color = Silver) } },
         )
+    }
+}
+
+/**
+ * The tune panel: a slider when exposure or colour strength is open, then eight square controls.
+ * Everything that used to sit in a row of pills under the picture lives here, out of the way.
+ */
+@Composable
+private fun TunePanel(
+    s: AppSettings,
+    look: Look,
+    preset: Preset,
+    store: SettingsStore,
+    drawer: Drawer,
+    onDrawer: (Drawer) -> Unit,
+    haptic: (Boolean) -> Unit,
+    showHint: (String) -> Unit,
+    onImport: () -> Unit,
+) {
+    val shape = RoundedCornerShape(28.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .frosted("tune", 28.dp)
+            .glass(shape, GlassTone.DARK)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AnimatedVisibility(visible = drawer != Drawer.NONE) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (drawer == Drawer.EV) {
+                    Text("EV", style = UiCaption, modifier = Modifier.width(30.dp))
+                    GlassSlider(
+                        value = s.ev,
+                        onValueChange = { v -> store.update { it.copy(ev = (v * 3).roundToInt() / 3f) } },
+                        valueRange = -2f..2f,
+                        steps = 11,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(evLabel(s.ev), style = Spec.copy(color = Accent, textAlign = TextAlign.End), modifier = Modifier.width(42.dp))
+                } else {
+                    Text("Màu", style = UiCaption, modifier = Modifier.width(30.dp))
+                    GlassSlider(
+                        value = look.intensity,
+                        onValueChange = { v ->
+                            store.update { it.copy(intensities = it.intensities + (preset.id to (v * 20).roundToInt() / 20f)) }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("${(look.intensity * 100).roundToInt()}%", style = Spec.copy(color = Accent, textAlign = TextAlign.End), modifier = Modifier.width(42.dp))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TuneTile(
+                Icons.Outlined.Exposure, evLabel(s.ev), "Bù sáng", Modifier.weight(1f),
+                active = abs(s.ev) > 0.01f, open = drawer == Drawer.EV,
+            ) {
+                haptic(false)
+                onDrawer(if (drawer == Drawer.EV) Drawer.NONE else Drawer.EV)
+            }
+            TuneTile(
+                Icons.Outlined.Palette, "${(look.intensity * 100).roundToInt()}%", "Độ đậm màu", Modifier.weight(1f),
+                active = look.intensity < 0.99f, open = drawer == Drawer.INTENSITY,
+            ) {
+                haptic(false)
+                onDrawer(if (drawer == Drawer.INTENSITY) Drawer.NONE else Drawer.INTENSITY)
+            }
+            TuneTile(Icons.Outlined.AspectRatio, s.ratio.label, "Tỉ lệ khung", Modifier.weight(1f)) {
+                haptic(false)
+                val next = AspectRatio.entries[(s.ratio.ordinal + 1) % AspectRatio.entries.size]
+                store.update { it.copy(ratio = next) }
+                showHint("Tỉ lệ ${next.label}")
+            }
+            TuneTile(wbIcon(s.wb), wbShort(s.wb), "Cân bằng trắng", Modifier.weight(1f), active = s.wb != WhiteBalance.AUTO) {
+                haptic(false)
+                val next = WhiteBalance.entries[(s.wb.ordinal + 1) % WhiteBalance.entries.size]
+                store.update { it.copy(wb = next) }
+                showHint("Cân bằng trắng: ${if (next == WhiteBalance.AUTO) "tự động" else next.label}")
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TuneTile(Icons.Outlined.CalendarToday, "Ngày", "In ngày", Modifier.weight(1f), active = s.dateOn) {
+                haptic(false)
+                store.update { it.copy(dateOn = !it.dateOn) }
+                showHint(if (!s.dateOn) "In ngày: bật" else "In ngày: tắt")
+            }
+            TuneTile(
+                Icons.Outlined.BurstMode, if (s.burst > 1) "×${s.burst}" else "Đơn", "Chụp liên tiếp",
+                Modifier.weight(1f), active = s.burst > 1,
+            ) {
+                haptic(false)
+                val next = when (s.burst) { 1 -> 3; 3 -> 5; else -> 1 }
+                store.update { it.copy(burst = next) }
+                showHint(if (next == 1) "Chụp đơn" else "Chụp liên tiếp ×$next")
+            }
+            TuneTile(Icons.Outlined.GridOn, "Lưới", "Lưới bố cục", Modifier.weight(1f), active = s.grid) {
+                haptic(false)
+                store.update { it.copy(grid = !it.grid) }
+                showHint(if (!s.grid) "Lưới: bật" else "Lưới: tắt")
+            }
+            TuneTile(Icons.Outlined.PhotoLibrary, "Nhập", "Áp màu cho ảnh có sẵn", Modifier.weight(1f)) {
+                haptic(false)
+                onImport()
+            }
+        }
     }
 }
 
@@ -790,7 +850,7 @@ private fun PresetNameFlash(name: String, modifier: Modifier) {
     ) {
         Text(
             shown ?: name,
-            style = UiLabel.copy(fontSize = 28.sp, fontWeight = FontWeight.Black, letterSpacing = 5.sp, color = TextPrimary, shadow = Lcd.shadow),
+            style = UiLabel.copy(fontSize = 30.sp, fontWeight = FontWeight.Light, letterSpacing = 9.sp, color = TextPrimary, shadow = Lcd.shadow),
         )
     }
 }
@@ -801,7 +861,7 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
     val stops = listOf(1f, 2f, 4f).filter { it <= zoom.max + 0.01f }
     if (stops.size < 2) return
     Row(
-        modifier.glass(RoundedCornerShape(50), GlassTone.DARK, elevation = 6.dp).padding(3.dp),
+        modifier.frosted("zoom").glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -809,11 +869,11 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
             val next = stops.firstOrNull { it > z } ?: Float.MAX_VALUE
             val selected = zoom.ratio >= z - 0.05f && zoom.ratio < next - 0.05f
             val bead by animateFloatAsState(if (selected) 1f else 0f, uiTween(), label = "zbead")
-            val fg by animateColorAsState(if (selected) OnAccent else TextPrimary, uiTween(), label = "zfg")
+            val fg by animateColorAsState(if (selected) Accent else TextPrimary, uiTween(), label = "zfg")
             Box(
                 Modifier
-                    .height(32.dp)
-                    .widthIn(min = 32.dp)
+                    .height(30.dp)
+                    .widthIn(min = 30.dp)
                     .clip(RoundedCornerShape(50))
                     .clickable {
                         if (!selected) haptic(false)
@@ -821,13 +881,13 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                // the chosen step is an aqua glass bead
+                // the chosen step: a faint amber disc behind the number
                 if (bead > 0.01f) {
                     Box(
                         Modifier
                             .matchParentSize()
                             .graphicsLayer { alpha = bead; scaleX = 0.8f + 0.2f * bead; scaleY = 0.8f + 0.2f * bead }
-                            .glass(RoundedCornerShape(50), GlassTone.SOLID),
+                            .background(Accent.copy(alpha = 0.20f), RoundedCornerShape(50)),
                     )
                 }
                 Text(
@@ -923,23 +983,14 @@ private fun UpdateBanner(modifier: Modifier) {
 }
 
 @Composable
-fun sliderColors() = SliderDefaults.colors(
-    thumbColor = Color.White,
-    activeTrackColor = Amber,
-    inactiveTrackColor = Color.White.copy(alpha = 0.16f),
-    activeTickColor = Color.Black.copy(alpha = 0.25f),
-    inactiveTickColor = Color.White.copy(alpha = 0.3f),
-)
-
-@Composable
 private fun GridOverlay() {
     Canvas(Modifier.fillMaxSize()) {
-        val c = Color.White.copy(alpha = 0.28f)
+        val c = Color.White.copy(alpha = 0.22f)
         val w = size.width
         val h = size.height
         for (i in 1..2) {
-            drawLine(c, Offset(w * i / 3f, 0f), Offset(w * i / 3f, h), 0.8.dp.toPx())
-            drawLine(c, Offset(0f, h * i / 3f), Offset(w, h * i / 3f), 0.8.dp.toPx())
+            drawLine(c, Offset(w * i / 3f, 0f), Offset(w * i / 3f, h), 0.6.dp.toPx())
+            drawLine(c, Offset(0f, h * i / 3f), Offset(w, h * i / 3f), 0.6.dp.toPx())
         }
     }
 }
@@ -951,8 +1002,8 @@ private fun FlipCameraButton(turns: Int, onClick: () -> Unit) {
     GlassIconButton(
         Icons.Outlined.Cameraswitch,
         "Đổi camera",
-        size = 52.dp,
-        tone = GlassTone.DARK,
+        size = 50.dp,
+        tone = GlassTone.CLEAR,
         iconRotation = turn,
         onClick = onClick,
     )
@@ -968,8 +1019,7 @@ private val ThumbOrigin = TransformOrigin(0.14f, 0.93f)
 @Composable
 private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
     val context = LocalContext.current
-    val outer = RoundedCornerShape(17.dp)
-    val inner = RoundedCornerShape(13.dp)
+    val shape = RoundedCornerShape(17.dp)
     val image by produceState<ImageBitmap?>(photo?.preview, photo?.key, photo?.uri, photo?.preview) {
         value = photo?.preview
         val uri = photo?.uri
@@ -990,11 +1040,10 @@ private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
     Box(contentAlignment = Alignment.Center) {
         Box(
             Modifier
-                .size(58.dp)
+                .size(54.dp)
                 .graphicsLayer { scaleX = pop.value; scaleY = pop.value }
-                .glass(outer, GlassTone.DARK, elevation = 8.dp)
-                .clickable(interactionSource = interaction, indication = null, enabled = photo != null, onClick = onOpen)
-                .padding(4.dp),
+                .glass(shape, GlassTone.CLEAR)
+                .clickable(interactionSource = interaction, indication = null, enabled = photo != null, onClick = onOpen),
             contentAlignment = Alignment.Center,
         ) {
             val img = image
@@ -1002,15 +1051,15 @@ private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
                 Image(
                     bitmap = img,
                     contentDescription = "Xem ảnh vừa chụp",
-                    modifier = Modifier.fillMaxSize().clip(inner),
+                    modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                 )
-                Box(Modifier.fillMaxSize().border(1.dp, Color.White.copy(alpha = 0.18f), inner))
+                Box(Modifier.fillMaxSize().border(1.5.dp, Color.White.copy(alpha = 0.40f), shape))
             } else {
                 Icon(Icons.Outlined.PhotoLibrary, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
             }
         }
-        if (saving) SavingRing(Modifier.size(66.dp))
+        if (saving) SavingRing(Modifier.size(62.dp))
     }
 }
 
@@ -1040,8 +1089,8 @@ private fun SavingRing(modifier: Modifier) {
 
 @Composable
 private fun FocusBox(at: Offset, key: Long) {
-    val half = 38.dp
-    val grow = remember(key) { Animatable(1.35f) }
+    val half = 36.dp
+    val grow = remember(key) { Animatable(1.3f) }
     LaunchedEffect(key) { grow.animateTo(1f, tween(220)) }
     Canvas(
         Modifier
@@ -1049,11 +1098,15 @@ private fun FocusBox(at: Offset, key: Long) {
             .size(half * 2)
             .graphicsLayer { scaleX = grow.value; scaleY = grow.value },
     ) {
-        val c = Amber
-        val r = size.width / 2f - 1.dp.toPx()
-        drawCircle(c.copy(alpha = 0.12f), radius = r)
-        drawCircle(c, radius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
-        drawCircle(c, radius = 2.5.dp.toPx())
+        // a thin amber rounded square, like the focus frame of a compact
+        val inset = 1.dp.toPx()
+        drawRoundRect(
+            color = Accent,
+            topLeft = Offset(inset, inset),
+            size = androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
+            style = Stroke(1.4.dp.toPx()),
+        )
     }
 }
 
@@ -1070,11 +1123,11 @@ fun PermissionScreen(showSettings: Boolean, onRequest: () -> Unit, onOpenSetting
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.size(88.dp).glass(RoundedCornerShape(28.dp), GlassTone.CLEAR), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.CameraAlt, null, tint = Amber, modifier = Modifier.size(40.dp))
+            Box(Modifier.size(88.dp).glass(RoundedCornerShape(30.dp), GlassTone.CLEAR), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.CameraAlt, null, tint = Amber, modifier = Modifier.size(38.dp))
             }
             Spacer(Modifier.height(24.dp))
-            Text("Vintage Cam", style = UiLabel.copy(fontSize = 30.sp, fontWeight = FontWeight.Black, color = Color.White))
+            Text("VINTAGE CAM", style = UiLabel.copy(fontSize = 24.sp, fontWeight = FontWeight.Light, letterSpacing = 6.sp, color = Color.White))
             Spacer(Modifier.height(8.dp))
             Text(
                 "Màu máy ảnh CCD đầu những năm 2000.\nCho phép camera để bắt đầu chụp.",

@@ -29,7 +29,6 @@ import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -76,16 +75,16 @@ fun SettingsSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = Color(0xF71A1816),
+        containerColor = Color(0xF20F1115),
         contentColor = Silver,
-        scrimColor = Color.Black.copy(alpha = 0.5f),
+        scrimColor = Color.Black.copy(alpha = 0.45f),
         dragHandle = {
             Box(
                 Modifier
                     .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 40.dp, height = 5.dp)
+                    .size(width = 36.dp, height = 4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(BorderSubtle),
+                    .background(Color.White.copy(alpha = 0.28f)),
             )
         },
     ) {
@@ -99,7 +98,7 @@ fun SettingsSheet(
         ) {
             Text(
                 "Cài đặt",
-                style = UiLabel.copy(fontSize = 26.sp, fontWeight = FontWeight.Black),
+                style = UiLabel.copy(fontSize = 24.sp, fontWeight = FontWeight.Light, letterSpacing = 0.5.sp),
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 6.dp),
             )
 
@@ -125,11 +124,9 @@ fun SettingsSheet(
                 Label("Độ nét", sharpnessLabel(s.softness))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Nét", style = hint())
-                    Slider(
+                    GlassSlider(
                         value = s.softness,
                         onValueChange = { v -> store.update { it.copy(softness = (v * 20).roundToInt() / 20f) } },
-                        valueRange = 0f..1f,
-                        colors = sliderColors(),
                         modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                     )
                     Text("Mềm", style = hint())
@@ -289,7 +286,7 @@ private fun ColorDot(c: StampColor, selected: Boolean, onClick: () -> Unit) {
 private fun Header(text: String) {
     Text(
         text.uppercase(),
-        style = UiCaption.copy(fontSize = 11.sp, letterSpacing = 1.2.sp, color = SilverDark, fontWeight = FontWeight.Bold),
+        style = UiCaption.copy(fontSize = 11.sp, letterSpacing = 1.6.sp, color = SilverDark, fontWeight = FontWeight.Medium),
         modifier = Modifier.padding(start = 6.dp, top = 10.dp),
     )
 }

@@ -4,14 +4,14 @@ import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,7 +25,6 @@ import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,38 +44,34 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vintagecam.filter.Preset
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.sign
 
-/** Width each look occupies on the dial; the chip itself is a little narrower. */
-private val PageWidth = 124.dp
-private val ChipWidth = 118.dp
-private val ChipHeight = 44.dp
+/** Width each look occupies on the dial. */
+private val PageWidth = 108.dp
 /** How many times the list repeats each way: far more than anyone will ever swipe. */
 private const val LOOPS = 1000
 
-/** Fades the dial out toward both screen edges. */
+/** Fades the dial out toward both edges. */
 private val EdgeFade = Brush.horizontalGradient(
     0f to Color.Transparent,
-    0.13f to Color.Black,
-    0.87f to Color.Black,
+    0.16f to Color.Black,
+    0.84f to Color.Black,
     1f to Color.Transparent,
 )
 
 /**
- * The looks as an endless dial. The chosen one sits in the middle, biggest and highest, in
- * filled aqua glass; its neighbours shrink, drop and fade along a gentle arc. Swiping picks the
- * look under the centre straight away (with a detent tick); tapping a neighbour brings it to the
- * middle; tapping the middle one calls [onTapSelected]; a long press calls [onLongPress].
+ * The looks as an endless typographic dial: just names, no chips. The chosen one sits in the
+ * middle in full white with its three colour dots (skin, sky, foliage) under it; its neighbours
+ * shrink and fade away to both sides. Swiping picks the look under the centre straight away (with
+ * a detent tick); tapping a neighbour brings it to the middle; tapping the middle one calls
+ * [onTapSelected]; a long press calls [onLongPress].
  */
 @Composable
 fun PresetCarousel(
@@ -135,8 +130,6 @@ private fun Dial(
         if (d != 0) pager.scrollToPage(cur + d)
     }
 
-    val density = LocalDensity.current
-    val metrics = remember(density) { DialMetrics(density) }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val side = ((maxWidth - PageWidth) / 2).coerceAtLeast(0.dp)
         HorizontalPager(
@@ -149,7 +142,7 @@ private fun Dial(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(68.dp)
+                .height(50.dp)
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                 .drawWithContent {
                     drawContent()
@@ -157,11 +150,10 @@ private fun Dial(
                 },
         ) { page ->
             val p = presets[page.mod(n)]
-            DialChip(
+            DialName(
                 preset = p,
                 page = page,
                 pager = pager,
-                metrics = metrics,
                 onClick = { centred ->
                     if (centred) onTapSelected()
                     else scope.launch { pager.animateScrollToPage(page) }
@@ -174,11 +166,10 @@ private fun Dial(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DialChip(
+private fun DialName(
     preset: Preset,
     page: Int,
     pager: PagerState,
-    metrics: DialMetrics,
     onClick: (centred: Boolean) -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -186,98 +177,56 @@ private fun DialChip(
     fun distance(): Float = (page - pager.currentPage) - pager.currentPageOffsetFraction
 
     val centred by remember(page, pager) { derivedStateOf { abs(distance()) < 0.5f } }
-    val fg by animateColorAsState(if (centred) OnAccent else TextPrimary, uiTween(), label = "dialFg")
+    val fg by animateColorAsState(if (centred) TextPrimary else TextSecondary, uiTween(), label = "dialFg")
     val swatch = remember(preset) { PresetSwatch.of(preset) }
     val interaction = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(50)
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Box(
-            Modifier
-                .graphicsLayer {
-                    val d = distance()
-                    val a = abs(d).coerceAtMost(3f)
-                    val s = metrics.scale(a)
-                    scaleX = s
-                    scaleY = s
-                    alpha = metrics.alpha(a)
-                    translationX = sign(d) * metrics.pull(a)
-                    translationY = metrics.drop(a)
-                }
-                .width(ChipWidth)
-                .height(ChipHeight)
-                .glass(shape, GlassTone.CLEAR, elevation = 6.dp)
-                .combinedClickable(
-                    interactionSource = interaction,
-                    indication = null,
-                    onClick = { onClick(centred) },
-                    onLongClick = onLongClick,
-                ),
+    Box(
+        Modifier
+            .fillMaxSize()
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = { onClick(centred) },
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.graphicsLayer {
+                val a = abs(distance()).coerceAtMost(3f)
+                val s = 1f - 0.16f * a.coerceAtMost(1f)
+                scaleX = s
+                scaleY = s
+                // full at the centre, 0.42 one step away, gone by the third
+                alpha = if (a <= 1f) 1f - 0.58f * a else (0.42f * (3f - a) / 2f).coerceAtLeast(0f)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // The aqua fill rises as the chip reaches the centre.
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .graphicsLayer { alpha = (1f - abs(distance()) * 1.8f).coerceIn(0f, 1f) }
-                    .glass(shape, GlassTone.SOLID),
+            Text(
+                text = (if (preset.isUserLut) "◆ ${preset.name}" else preset.name).uppercase(),
+                style = UiLabel.copy(
+                    fontSize = 13.sp,
+                    fontWeight = if (centred) FontWeight.SemiBold else FontWeight.Medium,
+                    letterSpacing = 1.8.sp,
+                    color = fg,
+                ),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(PageWidth - 8.dp),
             )
+            // the look's colour fingerprint, only on the chosen one
             Row(
-                Modifier.fillMaxSize().padding(start = 7.dp, end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.graphicsLayer { alpha = (1f - abs(distance()) * 2f).coerceIn(0f, 1f) },
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(Brush.sweepGradient(swatch + swatch.first()))
-                        .border(1.5.dp, if (centred) Color.White.copy(alpha = 0.7f) else BorderSubtle, CircleShape),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = (if (preset.isUserLut) "◆ ${preset.name}" else preset.name).uppercase(),
-                    style = UiLabel.copy(
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.6.sp,
-                        color = fg,
-                    ),
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
+                swatch.forEach { c ->
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(c))
+                }
             }
         }
-    }
-}
-
-/**
- * Shape of the dial, by distance from the centre (0 = centre, 1 = neighbour, …): chips shrink,
- * fade and drop along an arc, and are pulled inward so the smaller ones keep an even gap.
- */
-private class DialMetrics(density: Density) {
-    private val scales = floatArrayOf(1f, 0.8f, 0.66f, 0.56f)
-    private val alphas = floatArrayOf(1f, 0.85f, 0.4f, 0f)
-    private val drops = with(density) { floatArrayOf(0f, 6.dp.toPx(), 13.dp.toPx(), 19.dp.toPx()) }
-    private val pulls = with(density) {
-        val chip = ChipWidth.toPx()
-        val page = PageWidth.toPx()
-        val gap = 7.dp.toPx()
-        // Where each chip's centre should sit for an even gap, minus where the pager puts it.
-        val centres = FloatArray(4)
-        for (i in 1..3) centres[i] = centres[i - 1] + chip * scales[i - 1] / 2f + gap + chip * scales[i] / 2f
-        FloatArray(4) { i -> centres[i] - i * page }
-    }
-
-    fun scale(a: Float) = at(scales, a)
-    fun alpha(a: Float) = at(alphas, a)
-    fun drop(a: Float) = at(drops, a)
-    fun pull(a: Float) = at(pulls, a)
-
-    private fun at(v: FloatArray, a: Float): Float {
-        val i = a.toInt().coerceIn(0, v.size - 2)
-        val t = (a - i).coerceIn(0f, 1f)
-        return v[i] + (v[i + 1] - v[i]) * t
     }
 }

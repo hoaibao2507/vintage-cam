@@ -49,21 +49,22 @@ App chụp ảnh Android cho màu kiểu máy ảnh digital CCD đầu những n
 - Ảnh được xử lý với tông màu hiện tại. Date stamp lấy ngày chụp gốc trong EXIF.
 
 **Xem ảnh ngay trong app**
-- Chụp xong, ảnh hiện ở ô thumbnail gần như ngay lập tức (bản xem trước nhỏ được áp màu trước), ảnh full lưu ở nền. Vòng xoay aqua quanh thumbnail nghĩa là ảnh vẫn đang được lưu.
+- Chụp xong, ảnh hiện ở ô thumbnail gần như ngay lập tức (bản xem trước nhỏ được áp màu trước), ảnh full lưu ở nền. Vòng xoay hổ phách quanh thumbnail nghĩa là ảnh vẫn đang được lưu.
 - Bấm thumbnail để mở trình xem ảnh: vuốt ngang giữa các ảnh đã chụp bằng app, chụm hai ngón hoặc nhấp đúp để phóng to, chạm một lần để ẩn/hiện nút.
 - Từ trình xem ảnh: **Chia sẻ**, **Mở trong Thư viện ảnh**, **Xóa** (có hỏi lại trước khi xóa).
 
 **Giao diện**
-- Phong cách "Aqua Glass" trên nền kính lỏng dày (liquid glass):
-  - Nền graphite lạnh, một màu nhấn **Aqua Splash** duy nhất cho trạng thái đang bật hoặc đang chọn.
-  - Mỗi nút là một khối kính đặc: thân kính gần đục, ánh sáng hắt từ trên xuống, viền sáng hai lớp tạo độ dày, bóng đổ nhẹ bên dưới.
-  - Icon nét mảnh, số hiển thị dạng tabular nên không bị nhảy khi giá trị đổi.
-- Bố cục ba tầng:
-  - Thanh trên: Flash, Hẹn giờ, Lưới ở bên trái; Thư viện và Cài đặt ở bên phải.
-  - Khung ngắm bo góc 24dp.
-  - Cụm điều khiển dưới: vòng chọn tông màu, dải công cụ nhanh, rồi hàng nút chụp.
-- Vòng chọn tông màu cuộn vô tận: tông đang chọn nằm chính giữa, to và cao nhất, phủ kính aqua; hai tông hai bên nhỏ hơn và thấp dần theo vòng cung. Vuốt qua là đổi tông ngay (có rung nhẹ mỗi nấc). Chạm tông bên cạnh để xoay tới nó, chạm tông ở giữa để mở thanh độ đậm màu.
-- Rung nhẹ khi bật/tắt, nút chụp lún xuống khi bấm, khung ngắm tối thoáng qua khi chụp.
+- Phong cách "Frost": kính mờ glassmorphism, phẳng và mảnh thay cho khối kính dày cũ:
+  - Mỗi panel là một lớp kính trong mờ với viền hairline 1px sáng ở cạnh trên, không bóng đổ, không viền nổi.
+  - Nền gần đen, một màu nhấn **hổ phách** (màu chữ ngày in trên ảnh CCD) cho trạng thái đang bật hoặc đang chọn.
+  - Với khung ngắm GPU, kính **làm mờ thật** phần ảnh phía sau nó (blur nhiều lớp ở độ phân giải nhỏ), không chỉ phủ một lớp tối. Tự tắt khi máy nóng (chế độ tiết kiệm).
+- Bố cục gọn, điều khiển nổi trên ảnh:
+  - Trên ảnh: một viên kính duy nhất gồm Flash, Hẹn giờ, Chỉnh ảnh, Cài đặt; dưới ảnh là các mốc zoom.
+  - **Chỉnh ảnh** mở một panel kính gồm 8 ô: Bù sáng, Độ đậm màu, Tỉ lệ, Cân bằng trắng, In ngày, Chụp liên tiếp, Lưới, Nhập ảnh. Bù sáng và Độ đậm màu mở thêm thanh trượt. Mặc định panel đóng nên khung ngắm thoáng.
+  - Dock dưới: vòng chọn tông dạng chữ (tên tông kèm ba chấm màu da/trời/lá), rồi hàng nút chụp.
+- Vòng chọn tông màu cuộn vô tận: tông đang chọn nằm giữa, hai bên mờ dần. Vuốt qua là đổi tông ngay (có rung nhẹ mỗi nấc). Chạm tông bên cạnh để xoay tới nó, chạm tông ở giữa để mở thanh độ đậm màu.
+- Nút chụp là vòng trắng mảnh quanh lõi trắng, như máy compact; lúc đang chụp lõi co thành ô vuông hổ phách. Khung lấy nét là hình vuông bo góc mảnh.
+- Rung nhẹ khi bật/tắt, khung ngắm tối thoáng qua khi chụp.
 - Trang Cài đặt chia nhóm, dùng nút chọn dạng segmented và công tắc. Có thêm màu chữ ngày **Trắng ngà**.
 
 **Tự cập nhật**
