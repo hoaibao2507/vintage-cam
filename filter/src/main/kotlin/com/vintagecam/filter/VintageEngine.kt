@@ -140,7 +140,7 @@ object VintageEngine {
                 var bi = (c and 0xff) * INV255
                 var k = 1f
                 if (flash > 0f) {
-                    val near = mask?.sample((x + 0.5f) / w, v) ?: -1f
+                    val near = mask?.near((x + 0.5f) / w, v) ?: -1f
                     k = Scene.light((x + 0.5f) * invLong, py, sx, sy, s.subjectR, flash, near)
                 }
                 val top = max(ri, max(gi, bi)) * k

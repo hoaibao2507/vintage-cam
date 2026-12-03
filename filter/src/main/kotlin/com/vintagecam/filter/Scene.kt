@@ -16,20 +16,63 @@ class SubjectMask(val w: Int, val h: Int, val data: FloatArray) {
     }
 
     /** Bilinear value at (u, v), each 0..1 across the picture. */
-    fun sample(u: Float, v: Float): Float {
+    fun sample(u: Float, v: Float): Float = bilinear(data, u, v)
+
+    /** The mask blurred over about a sixth of the picture: the glow of light around the subject. */
+    private val soft: FloatArray by lazy {
+        var a = data.copyOf(w * h)
+        val r = max(2, min(w, h) / 6)
+        // three box blurs of the whole mask ≈ a gaussian; no tight edge, so no visible outline
+        repeat(3) { a = boxBlur(boxBlur(a, w, h, r, horizontal = true), w, h, r, horizontal = false) }
+        a
+    }
+
+    /**
+     * How much the flash reaches this point, 0..1: the person themselves plus a wide soft halo
+     * around them (things next to someone are nearly as close to the camera as they are, and the
+     * light fades gradually, not along their outline). This is what the flash's light map follows,
+     * instead of the round disc of the viewfinder's stand-in subject.
+     */
+    fun near(u: Float, v: Float): Float = NEAR_SHARP * sample(u, v) + (1f - NEAR_SHARP) * bilinear(soft, u, v)
+
+    private fun bilinear(src: FloatArray, u: Float, v: Float): Float {
         val fx = (u * w - 0.5f).coerceIn(0f, w - 1f)
         val fy = (v * h - 0.5f).coerceIn(0f, h - 1f)
         val x0 = fx.toInt(); val y0 = fy.toInt()
         val x1 = min(x0 + 1, w - 1); val y1 = min(y0 + 1, h - 1)
         val tx = fx - x0; val ty = fy - y0
-        val a = data[y0 * w + x0]; val b = data[y0 * w + x1]
-        val c = data[y1 * w + x0]; val d = data[y1 * w + x1]
+        val a = src[y0 * w + x0]; val b = src[y0 * w + x1]
+        val c = src[y1 * w + x0]; val d = src[y1 * w + x1]
         val top = a + (b - a) * tx
         return top + (c + (d - c) * tx - top) * ty
     }
 
     /** Share of the picture covered by the subject (mean of the mask). */
     val coverage: Float by lazy { (0 until w * h).sumOf { data[it].toDouble() }.toFloat() / (w * h) }
+
+    private companion object {
+        /** Share of [near] taken from the mask itself; the rest from its blurred copy. */
+        const val NEAR_SHARP = 0.6f
+
+        /** Box blur of radius [r] along one axis, edges clamped (running sum). */
+        fun boxBlur(src: FloatArray, w: Int, h: Int, r: Int, horizontal: Boolean): FloatArray {
+            val out = FloatArray(w * h)
+            val lines = if (horizontal) h else w
+            val len = if (horizontal) w else h
+            val step = if (horizontal) 1 else w
+            val inv = 1f / (2 * r + 1)
+            for (line in 0 until lines) {
+                val base = if (horizontal) line * w else line
+                var acc = 0f
+                for (k in -r..r) acc += src[base + k.coerceIn(0, len - 1) * step]
+                for (i in 0 until len) {
+                    out[base + i * step] = acc * inv
+                    acc += src[base + min(i + r + 1, len - 1) * step] - src[base + max(i - r, 0) * step]
+                }
+            }
+            return out
+        }
+    }
 }
 
 /**
@@ -79,30 +122,36 @@ class Scene(
         const val FALLBACK_RADIUS = 0.26f
 
         /** How much brighter the flash makes the subject, at full strength. */
-        const val FLASH_LIFT = 0.16f
+        const val FLASH_LIFT = 0.12f
 
         /** How much darker the background gets, at full strength and far from the subject. */
-        const val FLASH_DROP = 0.50f
+        const val FLASH_DROP = 0.38f
 
         /** Extra light in the middle of the subject, where the flash is aimed. */
-        const val FLASH_HOT = 0.10f
+        const val FLASH_HOT = 0.05f
+
+        /**
+         * Width of the bell the light follows around the subject's centre, in subject radii (the
+         * gaussian's sigma). Wide on purpose: a plateau with an edge reads as a spotlight dome.
+         */
+        const val REACH = 1.5f
 
         /**
          * Light map of the flash at a point (px, py, in long-side units) for a subject at (sx, sy)
-         * with radius [r]. [near] is how much the point belongs to the subject (0..1), or a
-         * negative value for the centred stand-in (a soft disc of radius [r]).
+         * with radius [r]. [near] is how much the point belongs to the subject (0..1, from
+         * [SubjectMask.near]), or a negative value for the centred stand-in, which follows the same
+         * wide bell as the hot spot: lit in the middle, falling off smoothly, with no edge.
          * GlViewfinder.FRAGMENT_SHADER `lightAt` computes the same.
          */
         fun light(px: Float, py: Float, sx: Float, sy: Float, r: Float, flash: Float, near: Float): Float {
             val dx = px - sx
             val dy = py - sy
-            val d = sqrt(dx * dx + dy * dy) / r
-            val n = if (near < 0f) 1f - smoothstep(0.7f, 1.6f, d) else near
-            // things far from the subject in the frame are mostly far from the camera too
-            val far = smoothstep(0.8f, 3.0f, d)
-            val bg = 1f - FLASH_DROP * flash * (0.55f + 0.45f * far)
+            val d = sqrt(dx * dx + dy * dy) / (r * REACH)
+            val bell = exp(-0.5f * d * d)
+            val n = if (near < 0f) bell else near
+            val bg = 1f - FLASH_DROP * flash
             val subject = 1f + FLASH_LIFT * flash
-            val hot = 1f + FLASH_HOT * flash * exp(-0.5f * d * d)
+            val hot = 1f + FLASH_HOT * flash * bell
             return (bg + (subject - bg) * n) * hot
         }
 
@@ -203,7 +252,10 @@ object SceneAnalyzer {
                 val u = (x + 0.5f) / w
                 val m = person?.sample(u, v)
                 val lit = if (flash > 0f) {
-                    Scene.light((x + 0.5f) / longSide, (y + 0.5f) / longSide, scx, scy, sr, flash, m ?: -1f)
+                    Scene.light(
+                        (x + 0.5f) / longSide, (y + 0.5f) / longSide, scx, scy, sr, flash,
+                        person?.near(u, v) ?: -1f,
+                    )
                 } else 1f
                 nAll++
                 if (Scene.skin(r, g, b) * (m ?: 1f) > 0.5f) { skin[binOf(max(r, max(g, b)) * lit)]++; nSkin++ }

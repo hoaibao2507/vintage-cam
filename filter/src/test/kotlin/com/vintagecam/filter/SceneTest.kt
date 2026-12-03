@@ -160,6 +160,39 @@ class SceneTest {
         assertEquals(0.5f, m.coverage, 1e-6f)
     }
 
+    @Test
+    fun flashLightMapHasNoEdge() {
+        // across the frame the stand-in light changes gently, never in a step: no dome outline
+        val flash = 1f
+        var prev = Scene.light(0f, 0.2f, 0.5f, 0.2f, Scene.FALLBACK_RADIUS, flash, -1f)
+        var worstStep = 0f
+        var x = 0.005f
+        while (x <= 1f) {
+            val v = Scene.light(x, 0.2f, 0.5f, 0.2f, Scene.FALLBACK_RADIUS, flash, -1f)
+            worstStep = maxOf(worstStep, abs(v - prev))
+            prev = v
+            x += 0.005f
+        }
+        assertTrue("steepest step per 0.5 % of the width: $worstStep", worstStep < 0.02f)
+        // centre lifted, far corner no darker than the drop allows
+        assertTrue(Scene.light(0.5f, 0.2f, 0.5f, 0.2f, Scene.FALLBACK_RADIUS, flash, -1f) > 1.1f)
+        assertTrue(Scene.light(0f, 0f, 0.5f, 0.2f, Scene.FALLBACK_RADIUS, flash, -1f) > 1f - Scene.FLASH_DROP - 0.01f)
+    }
+
+    @Test
+    fun personHaloSpreadsAroundThePerson() {
+        // one person-sized blob (about 40 % of the width, 70 % of the height) in a 40 x 40 mask
+        val w = 40; val h = 40
+        val m = SubjectMask(w, h, FloatArray(w * h) { i -> if (i % w in 12..27 && i / w in 8..35) 1f else 0f })
+        val inside = m.near(0.5f, 0.5f)
+        val beside = m.near(0.8f, 0.5f)
+        val far = m.near(0.97f, 0.5f)
+        // lit on the person, a halo beside them, and almost none far away
+        assertTrue("inside $inside beside $beside far $far", inside > 0.7f && beside in 0.05f..inside * 0.6f && far < 0.05f)
+        // the blurred copy keeps the mask's total, so the halo is a spread, not extra light
+        assertEquals(m.coverage, (0 until 100).sumOf { i -> (0 until 100).sumOf { j -> m.near((i + 0.5f) / 100, (j + 0.5f) / 100).toDouble() } }.toFloat() / 10000f, 0.02f)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)

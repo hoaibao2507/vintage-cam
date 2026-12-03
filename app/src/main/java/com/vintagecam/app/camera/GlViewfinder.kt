@@ -906,11 +906,12 @@ float lightAt(vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / uSubject.z;
-    float n = 1.0 - smoothstep(0.7, 1.6, d);
-    float far = smoothstep(0.8, 3.0, d);
-    float bg = 1.0 - uFlash.y * (0.55 + 0.45 * far);
-    return mix(bg, 1.0 + uFlash.x, n) * (1.0 + uFlash.z * exp(-0.5 * d * d));
+    // one wide bell (Scene.REACH = 1.5 subject radii) for both the lit area and the hot spot:
+    // no plateau, so no visible edge
+    float d = length(p - s) / (uSubject.z * 1.5);
+    float bell = exp(-0.5 * d * d);
+    float bg = 1.0 - uFlash.y;
+    return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
 // The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light, then

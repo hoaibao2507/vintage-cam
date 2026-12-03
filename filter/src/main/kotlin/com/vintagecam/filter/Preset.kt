@@ -193,7 +193,7 @@ object Presets {
         shadowTint = floatArrayOf(-0.006f, 0.010f, 0.026f),
         highlightTint = floatArrayOf(0.004f, 0.006f, 0.010f),
         // lighter than before the flash light: its fall-off darkens the background already
-        vignette = 0.34f,
+        vignette = 0.26f,
         grain = 0.055f,
         chromaNoise = 0.060f,
         bloom = 0.42f,

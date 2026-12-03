@@ -63,6 +63,7 @@ JDK 17 is required. If `JAVA_HOME` is not set, set it for the command (see the l
 - `:filter:test` also renders `samples/out/contact_sheet.jpg`: every look over the photos in `samples/` (not committed; the test skips if empty). Use it to judge colour changes; inspect 100 % crops for optics and grain. It applies the `Scene` as the app does, minus the person mask (no segmentation on a desktop). `smart_compare.jpg` shows FRESH and FLASH with and without the scene.
 - The GLSL shaders are compiled by the phone's driver at runtime. `ShaderCompileTest` compiles and links them with `glslangValidator` (skipped if it is not installed; CI installs it and sets `REQUIRE_GLSLANG=1`). That catches syntax and interface errors, not driver quirks or wrong output, so shader changes still need a run on a phone.
 - CI (`.github/workflows/build-apk.yml`): every push to `main` runs `:filter:test :app:testDebugUnitTest :app:assembleRelease` and publishes `VintageCam-1.0.<run>.apk` as a GitHub Release, which `AppUpdater` installs. Version = `1.0.<CI run number>`.
+- APK size: the release build ships `arm64-v8a` only (`ndk.abiFilters` in `app/build.gradle.kts`, ~25 MB). ML Kit's segmentation runtime `libxeno_native.so` is 16–22 MB per ABI, so all four ABIs made it ~78 MB. Debug keeps every ABI so emulators still work; the release APK does not install on 32-bit or x86 devices.
 
 ## Conventions
 

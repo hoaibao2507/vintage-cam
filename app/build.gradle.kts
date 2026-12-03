@@ -46,6 +46,10 @@ android {
 
     buildTypes {
         release {
+            // ML Kit's segmentation runtime (libxeno_native.so) is ~16-22 MB per CPU architecture.
+            // Every phone this app targets (Android 10+) is arm64, so ship only that one: the APK
+            // is ~25 MB instead of ~78 MB. Debug keeps all ABIs so it still installs on emulators.
+            ndk { abiFilters += "arm64-v8a" }
             // R8 makes Compose noticeably faster in release builds and strips unused icons.
             isMinifyEnabled = true
             isShrinkResources = true
