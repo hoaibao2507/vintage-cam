@@ -517,11 +517,15 @@ fun GlassButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? 
 /** Rounded card used for grouped controls (on the settings sheet). */
 @Composable
 fun GlassCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    // flat and quiet on the dark sheet: a faint white wash and a hairline, no gradient
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(24.dp), GlassTone.CLEAR)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .clip(shape)
+            .background(Color.White.copy(alpha = 0.055f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
     ) { content() }
 }
 
@@ -535,10 +539,12 @@ fun <T> SegmentedControl(
     onSelect: (T) -> Unit,
 ) {
     val haptic = rememberHaptic()
+    val track = RoundedCornerShape(50)
     Row(
         modifier
             .fillMaxWidth()
-            .glass(RoundedCornerShape(50), GlassTone.DARK)
+            .background(Color.Black.copy(alpha = 0.30f), track)
+            .border(1.dp, Color.White.copy(alpha = 0.06f), track)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
