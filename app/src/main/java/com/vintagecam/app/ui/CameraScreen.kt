@@ -439,7 +439,48 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         ) {
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
 
-                // ── the picture, with every control floating on it ─────────
+                // ── top bar: what to shoot with (left), how to tune it (right) ──
+                val update by AppUpdater.state.collectAsStateWithLifecycle()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassGroup {
+                        GroupIconButton(
+                            icon = flashIcon(s.flash),
+                            contentDescription = "Flash",
+                            active = s.flash != ImageCapture.FLASH_MODE_OFF,
+                        ) {
+                            haptic(false)
+                            val next = nextFlash(s.flash)
+                            store.update { it.copy(flash = next) }
+                            showHint(flashLabel(next, front))
+                        }
+                        GroupIconButton(
+                            icon = if (s.timer > 0) Icons.Outlined.Timer else Icons.Outlined.TimerOff,
+                            contentDescription = "Hẹn giờ",
+                            active = s.timer > 0,
+                            badge = if (s.timer > 0) "${s.timer}" else null,
+                        ) {
+                            haptic(false)
+                            val next = when (s.timer) { 0 -> 3; 3 -> 10; else -> 0 }
+                            store.update { it.copy(timer = next) }
+                            showHint(if (next == 0) "Hẹn giờ: tắt" else "Hẹn giờ ${next}s")
+                        }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    GlassGroup {
+                        GroupIconButton(Icons.Outlined.Tune, "Chỉnh ảnh", active = tuneOpen) { toggleTune() }
+                        Box {
+                            GroupIconButton(Icons.Outlined.Settings, "Cài đặt") { showSettings = true }
+                            if (update is AppUpdater.State.Available) {
+                                Box(Modifier.align(Alignment.TopEnd).padding(9.dp).size(7.dp).clip(CircleShape).background(Accent))
+                            }
+                        }
+                    }
+                }
+
+                // ── the picture; only short-lived things float on it ───────
                 Box(
                     Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
@@ -482,40 +523,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         // hairline that separates the picture from the canvas
                         Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
 
-                        // top: four controls in one frosted capsule
-                        GlassGroup(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).frosted("top")) {
-                            GroupIconButton(
-                                icon = flashIcon(s.flash),
-                                contentDescription = "Flash",
-                                active = s.flash != ImageCapture.FLASH_MODE_OFF,
-                            ) {
-                                haptic(false)
-                                val next = nextFlash(s.flash)
-                                store.update { it.copy(flash = next) }
-                                showHint(flashLabel(next, front))
-                            }
-                            GroupIconButton(
-                                icon = if (s.timer > 0) Icons.Outlined.Timer else Icons.Outlined.TimerOff,
-                                contentDescription = "Hẹn giờ",
-                                active = s.timer > 0,
-                                badge = if (s.timer > 0) "${s.timer}" else null,
-                            ) {
-                                haptic(false)
-                                val next = when (s.timer) { 0 -> 3; 3 -> 10; else -> 0 }
-                                store.update { it.copy(timer = next) }
-                                showHint(if (next == 0) "Hẹn giờ: tắt" else "Hẹn giờ ${next}s")
-                            }
-                            GroupIconButton(Icons.Outlined.Tune, "Chỉnh ảnh", active = tuneOpen) { toggleTune() }
-                            val update by AppUpdater.state.collectAsStateWithLifecycle()
-                            Box {
-                                GroupIconButton(Icons.Outlined.Settings, "Cài đặt") { showSettings = true }
-                                if (update is AppUpdater.State.Available) {
-                                    Box(Modifier.align(Alignment.TopEnd).padding(9.dp).size(7.dp).clip(CircleShape).background(Accent))
-                                }
-                            }
-                        }
-
-                        UpdateBanner(Modifier.align(Alignment.TopCenter).padding(top = 64.dp))
+                        UpdateBanner(Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
 
                         // short feedback after toggling a control
                         // (fully qualified: the outer Column's scope would otherwise be picked)
@@ -523,7 +531,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             visible = hint != null,
                             enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { -it / 2 },
                             exit = fadeOut(uiTween()),
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 116.dp),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
                         ) {
                             Text(
                                 hint ?: "",
@@ -551,13 +559,11 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             )
                         }
 
-                        // bottom: zoom steps, and the tune panel when it is open
+                        // bottom: the tune panel, when it is open
                         Column(
                             Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp).padding(bottom = 10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            ZoomCapsule(cam, haptic, Modifier)
                             AnimatedVisibility(
                                 visible = tuneOpen,
                                 enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { it / 3 },
@@ -583,6 +589,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         Box(Modifier.fillMaxSize().graphicsLayer { alpha = blink.value }.background(Color.Black))
                     }
                 }
+
+                // ── zoom steps: a small glass capsule floating just above the dock ──
+                ZoomCapsule(cam, haptic, Modifier.align(Alignment.CenterHorizontally).padding(bottom = 8.dp))
 
                 // ── dock: the looks, then the shutter row ─────────────────
                 Column(
@@ -861,7 +870,7 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
     val stops = listOf(1f, 2f, 4f).filter { it <= zoom.max + 0.01f }
     if (stops.size < 2) return
     Row(
-        modifier.frosted("zoom").glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
+        modifier.glass(RoundedCornerShape(50), GlassTone.DARK).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
