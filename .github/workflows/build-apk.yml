@@ -67,7 +67,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "out/VintageCam-1.0.${{ github.run_number }}.apk"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: VintageCam-1.0.${{ github.run_number }}
           path: out/*.apk
