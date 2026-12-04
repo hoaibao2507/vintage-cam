@@ -16,6 +16,7 @@ import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceRequest
 import androidx.core.content.ContextCompat
 import com.vintagecam.filter.DateStamp
+import com.vintagecam.filter.Lens
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Lut3D
 import com.vintagecam.filter.Scene
@@ -193,6 +194,15 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var blurK = 0f
 
         // Frost: the graded picture, tiny and blurred, for the glass panels to show.
+        // edge blur accessory: the lens image, small and blurred, mixed in toward the edges
+        private val edgeTex = IntArray(2)
+        private val edgeFbo = IntArray(2)
+        private var edgeW = 0
+        private var edgeH = 0
+        private var edgeOk = false
+        private var edgeBlurK = 0f
+        private val uvTex = FloatArray(16)
+
         private val frostTex = IntArray(2)
         private val frostFbo = IntArray(2)
         private var frostW = 0
@@ -241,6 +251,11 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 glowW = 0
                 glowH = 0
                 glowOk = false
+                edgeTex.fill(0)
+                edgeFbo.fill(0)
+                edgeW = 0
+                edgeH = 0
+                edgeOk = false
                 frostTex.fill(0)
                 frostFbo.fill(0)
                 frostW = 0
@@ -601,6 +616,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             m = mul(r, m)
             m = mul(affine(1f, 0f, 0f, 0f, -1f, 1f), m) // image y-down → GL t-up
             toMat4(m, uvToTex)
+            // the whole display uv → texture mapping, for the fisheye's per-pixel lookups
+            android.opengl.Matrix.multiplyMM(uvTex, 0, texMatrix, 0, uvToTex, 0)
 
             // Linear part of (texMatrix ∘ m): converts display-space steps into texture-space steps.
             val l00 = texMatrix[0] * m[0] + texMatrix[4] * m[3]
@@ -628,6 +645,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val microY = step(0f, microPx / viewH)
             val bloom = if (q >= 2) 0f else lk.glowAmount()
             val useGlow = bloom > 0f && blurProgram != 0 && ensureGlowTargets()
+            // the lens accessories are cheap (a little arithmetic, one small pass): kept when hot
+            val useEdge = lk.edgeBlur && blurProgram != 0 && ensureEdgeTargets()
 
             GLES20.glUseProgram(program)
 
@@ -643,6 +662,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
             GLES20.glUniformMatrix4fv(u("uTexMatrix"), 1, false, texMatrix, 0)
             GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, uvToTex, 0)
+            GLES20.glUniformMatrix4fv(u("uUvTex"), 1, false, uvTex, 0)
+            if (lk.fisheye) GLES20.glUniform2f(u("uFish"), Lens.FISHEYE_ANGLE, Lens.FISHEYE_TAN)
+            else GLES20.glUniform2f(u("uFish"), 0f, 1f)
+            GLES20.glUniform2f(u("uEdgeRange"), Lens.EDGE_START, Lens.EDGE_FULL)
 
             GLES20.glUniform1f(u("uLutSize"), lut.size.toFloat())
             GLES20.glUniform3f(u("uLutMin"), lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
@@ -711,7 +734,34 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[0])
             }
 
-            // 3. frost for the glass panels: the graded picture, tiny, blurred twice over
+            // 3. edge blur: the lens image (fisheye included), small, blurred wide
+            if (useEdge) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, edgeFbo[0])
+                GLES20.glViewport(0, 0, edgeW, edgeH)
+                val ex = step(0.25f / edgeW, 0f)
+                val ey = step(0f, 0.25f / edgeH)
+                GLES20.glUniform2f(u("uDownX"), ex[0], ex[1])
+                GLES20.glUniform2f(u("uDownY"), ey[0], ey[1])
+                GLES20.glUniform1i(u("uPass"), 4)
+                drawQuad(aPos)
+                blur(edgeTex[0], edgeFbo[1], 1f / edgeW, 0f, edgeW, edgeH, edgeBlurK)
+                blur(edgeTex[1], edgeFbo[0], 0f, 1f / edgeH, edgeW, edgeH, edgeBlurK)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+                GLES20.glUseProgram(program)
+                // blur() borrowed unit 4: give the glow its texture back
+                if (useGlow) {
+                    GLES20.glActiveTexture(GLES20.GL_TEXTURE4)
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, glowTex[0])
+                }
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, edgeTex[0])
+            }
+            GLES20.glUniform1i(u("uEdge"), 6)
+            GLES20.glUniform1f(u("uEdgeOn"), if (useEdge) 1f else 0f)
+
+            // 4. frost for the glass panels: the graded picture, tiny, blurred twice over
             val rects = frostRects
             val panels = min(rects.size / 5, MAX_FROST)
             val useFrost = panels > 0 && q == 0 && blurProgram != 0 && ensureFrostTargets()
@@ -753,7 +803,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1i(u("uFrost"), 5)
             GLES20.glUniform1i(u("uFrostN"), if (useFrost) panels else 0)
 
-            // 4. the picture, one sample of the blurred glow per pixel
+            // 5. the picture, one sample of the blurred glow (and edge blur) per pixel
             GLES20.glViewport(0, 0, viewW, viewH)
             GLES20.glUniform1i(u("uPass"), 0)
             drawQuad(aPos)
@@ -817,6 +867,44 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val sigmaTaps = 2.5f
             frostBlurK = 1f / (2f * sigmaTaps * sigmaTaps)
             if (!ok) Log.w(TAG, "frost targets incomplete: glass panels stay unblurred")
+            return ok
+        }
+
+        /**
+         * (Re)creates the two edge-blur targets: [Lens.EDGE_SMALL_SIDE] px on the short side, like
+         * the CPU engine's soft copy. Returns false if unsupported.
+         */
+        private fun ensureEdgeTargets(): Boolean {
+            val s = Lens.EDGE_SMALL_SIDE.toFloat() / max(1, min(viewW, viewH))
+            val w = max(8, (viewW * s).toInt())
+            val h = max(8, (viewH * s).toInt())
+            if (edgeTex[0] != 0 && w == edgeW && h == edgeH) return edgeOk
+            if (edgeTex[0] == 0) {
+                GLES20.glGenTextures(2, edgeTex, 0)
+                GLES20.glGenFramebuffers(2, edgeFbo, 0)
+            }
+            var ok = true
+            for (i in 0 until 2) {
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, edgeTex[i])
+                GLES20.glTexImage2D(
+                    GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+                )
+                setLinearClamp(GLES20.GL_TEXTURE_2D)
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, edgeFbo[i])
+                GLES20.glFramebufferTexture2D(
+                    GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, edgeTex[i], 0,
+                )
+                ok = ok && GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            edgeW = w
+            edgeH = h
+            edgeOk = ok
+            // σ = Lens.EDGE_BLUR_SIGMA of the short side, as the CPU's three box blurs
+            val sigmaTaps = Lens.EDGE_BLUR_SIGMA * min(w, h) / BLUR_TAP_SPACING
+            edgeBlurK = 1f / (2f * sigmaTaps * sigmaTaps)
+            if (!ok) Log.w(TAG, "edge blur targets incomplete: viewfinder edge blur off")
             return ok
         }
 
@@ -1058,6 +1146,11 @@ uniform sampler2D uFrost;
 uniform int uFrostN;
 uniform vec4 uFrostRect[4];
 uniform float uFrostRad[4];
+uniform mat4 uUvTex;
+uniform vec2 uFish;
+uniform sampler2D uEdge;
+uniform float uEdgeOn;
+uniform vec2 uEdgeRange;
 
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 float hash(vec2 p) {
@@ -1125,6 +1218,20 @@ float lightAt(vec2 uv) {
     return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
+// Fisheye accessory (Lens.fisheye): where display point uv reads the camera picture. uFish =
+// (half-diagonal angle A, tan A), A = 0 when off. The source radius is tan(r*A)/tan(A) of the half
+// diagonal for an output radius r (aspect kept, so circles stay round).
+vec2 lensUv(vec2 uv) {
+    if (uFish.x <= 0.0) return uv;
+    vec2 d = (uv - 0.5) * uViewSize;
+    float rho = length(d) / (0.5 * length(uViewSize));
+    float s = rho < 1e-4 ? uFish.x / uFish.y : tan(rho * uFish.x) / (rho * uFish.y);
+    return 0.5 + (uv - 0.5) * s;
+}
+
+// Camera texture coordinate of display point uv, through the fisheye.
+vec2 camUv(vec2 uv) { return (uUvTex * vec4(lensUv(uv), 0.0, 1.0)).xy; }
+
 // The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light, then
 // the highlight shoulder on the brightest channel. One factor for all channels keeps the hue.
 vec3 adapt(vec3 c, vec2 uv) {
@@ -1145,12 +1252,16 @@ vec3 grade(vec3 c) {
 }
 
 void main() {
+    // where this pixel reads the camera: through the fisheye when it is on. The optics' taps sit
+    // around that point at their usual texture spacing, so with the fisheye they spread by the
+    // lens's local magnification (0.6 to 1.7 times) more or less than the CPU's: invisible at their radii.
+    vec2 tc = uFish.x > 0.0 ? camUv(vUv) : vTex;
     if (uPass == 1) {
         // Glow source, drawn into a small target: the graded picture, kept where it is bright.
-        vec3 s = 0.25 * (texture(uCam, vTex + uDownX + uDownY).rgb
-                       + texture(uCam, vTex + uDownX - uDownY).rgb
-                       + texture(uCam, vTex - uDownX + uDownY).rgb
-                       + texture(uCam, vTex - uDownX - uDownY).rgb);
+        vec3 s = 0.25 * (texture(uCam, tc + uDownX + uDownY).rgb
+                       + texture(uCam, tc + uDownX - uDownY).rgb
+                       + texture(uCam, tc - uDownX + uDownY).rgb
+                       + texture(uCam, tc - uDownX - uDownY).rgb);
         vec3 g = grade(adapt(s, vUv));
         float k = clamp((luma(g) - uBloomThr) / (1.0 - uBloomThr), 0.0, 1.0);
         outColor = vec4(g * k, 1.0);
@@ -1158,11 +1269,21 @@ void main() {
     }
     if (uPass == 2) {
         // Frost source, drawn into a small target: the graded picture, nothing else.
-        vec3 s = 0.25 * (texture(uCam, vTex + uDownX + uDownY).rgb
-                       + texture(uCam, vTex + uDownX - uDownY).rgb
-                       + texture(uCam, vTex - uDownX + uDownY).rgb
-                       + texture(uCam, vTex - uDownX - uDownY).rgb);
+        vec3 s = 0.25 * (texture(uCam, tc + uDownX + uDownY).rgb
+                       + texture(uCam, tc + uDownX - uDownY).rgb
+                       + texture(uCam, tc - uDownX + uDownY).rgb
+                       + texture(uCam, tc - uDownX - uDownY).rgb);
         outColor = vec4(grade(adapt(s, vUv)), 1.0);
+        return;
+    }
+    if (uPass == 4) {
+        // Edge blur source, drawn into a small target: the lens image, ungraded (VintageEngine
+        // takes its soft copy before the optics too).
+        vec3 s = 0.25 * (texture(uCam, tc + uDownX + uDownY).rgb
+                       + texture(uCam, tc + uDownX - uDownY).rgb
+                       + texture(uCam, tc - uDownX + uDownY).rgb
+                       + texture(uCam, tc - uDownX - uDownY).rgb);
+        outColor = vec4(s, 1.0);
         return;
     }
     if (uPass == 3) {
@@ -1172,20 +1293,26 @@ void main() {
         return;
     }
 
-    vec3 c = texture(uCam, vTex).rgb;
+    vec3 c = texture(uCam, tc).rgb;
     vec2 nc = vUv * 2.0 - 1.0;
     float r2 = dot(nc, nc) * 0.5; // 0 in the centre, 1 in the corners
     if (uCa != 0.0) {
-        // lateral chromatic aberration: red and blue imaged a little larger than green
-        vec2 d = vTex - vTexC;
-        c.r = texture(uCam, vTexC + d * (1.0 - 0.5 * uCa)).r;
-        c.b = texture(uCam, vTexC + d * (1.0 - uCa)).b;
+        // lateral chromatic aberration: red and blue imaged a little larger than green (around
+        // the picture's centre after the fisheye, as the CPU does it on the bent picture)
+        if (uFish.x > 0.0) {
+            c.r = texture(uCam, camUv(0.5 + (vUv - 0.5) * (1.0 - 0.5 * uCa))).r;
+            c.b = texture(uCam, camUv(0.5 + (vUv - 0.5) * (1.0 - uCa))).b;
+        } else {
+            vec2 d = vTex - vTexC;
+            c.r = texture(uCam, vTexC + d * (1.0 - 0.5 * uCa)).r;
+            c.b = texture(uCam, vTexC + d * (1.0 - uCa)).b;
+        }
     }
     if (uSoftK != 0.0 || uSoftKEdge != 0.0) {
-        vec3 b = texture(uCam, vTex + uBlurX + uBlurY).rgb
-               + texture(uCam, vTex + uBlurX - uBlurY).rgb
-               + texture(uCam, vTex - uBlurX + uBlurY).rgb
-               + texture(uCam, vTex - uBlurX - uBlurY).rgb;
+        vec3 b = texture(uCam, tc + uBlurX + uBlurY).rgb
+               + texture(uCam, tc + uBlurX - uBlurY).rgb
+               + texture(uCam, tc - uBlurX + uBlurY).rgb
+               + texture(uCam, tc - uBlurX - uBlurY).rgb;
         b = (b + c) / 5.0;
         // a compact lens: crisp in the centre, softer toward the corners
         float k = mix(uSoftK, uSoftKEdge, r2);
@@ -1196,10 +1323,16 @@ void main() {
     if (uMicroK != 0.0) {
         // wider unsharp mask: flattens (or boosts) mid-size detail. Four diagonal taps around the
         // centre, spaced so the mask spreads as far as the CPU's box blur (see microPx in draw()).
-        vec3 m = texture(uCam, vTex + uMicroX + uMicroY).rgb + texture(uCam, vTex + uMicroX - uMicroY).rgb
-               + texture(uCam, vTex - uMicroX + uMicroY).rgb + texture(uCam, vTex - uMicroX - uMicroY).rgb;
+        vec3 m = texture(uCam, tc + uMicroX + uMicroY).rgb + texture(uCam, tc + uMicroX - uMicroY).rgb
+               + texture(uCam, tc - uMicroX + uMicroY).rgb + texture(uCam, tc - uMicroX - uMicroY).rgb;
         m = (m + c) / 5.0;
         c = clamp(c + uMicroK * (c - m), 0.0, 1.0);
+    }
+    if (uEdgeOn > 0.0) {
+        // edge blur accessory (Lens.edgeWeight): toward the soft copy at the edges and corners.
+        // The small target was drawn with GL's y-up rows; vUv runs top-down.
+        vec3 e = texture(uEdge, vec2(vUv.x, 1.0 - vUv.y)).rgb;
+        c = mix(c, e, smoothstep(uEdgeRange.x, uEdgeRange.y, r2));
     }
     vec3 col = grade(adapt(c, vUv));
 

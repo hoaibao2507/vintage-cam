@@ -175,6 +175,13 @@ fun SettingsSheet(
                     }
                     Hint("Hạt: nhiễu cảm biến CCD · Vignette: tối bốn góc · Glow: vùng sáng loang nhẹ.")
                     Gap()
+                    Label("Phụ kiện ống kính")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassChip("Mắt cá", active = s.fisheye) { store.update { it.copy(fisheye = !it.fisheye) } }
+                        GlassChip("Mờ viền", active = s.edgeBlur) { store.update { it.copy(edgeBlur = !it.edgeBlur) } }
+                    }
+                    Hint("Mắt cá: ảnh phồng ra từ giữa, đường thẳng cong về phía mép. Mờ viền: giữa nét, mép và góc nhòe như ống kính nhựa.")
+                    Gap()
                     Label("Khung ngắm")
                     SegmentedControl(ViewfinderMode.entries, s.viewfinder, { it.label }) { m -> store.update { it.copy(viewfinder = m) } }
                     Hint("Mượt: nét, 30–60 fps. LCD cổ: thô và hơi giật như màn hình máy ảnh 2005.")

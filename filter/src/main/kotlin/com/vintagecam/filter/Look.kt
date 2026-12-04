@@ -21,6 +21,13 @@ data class Look(
      * less sharpening on skin, and a person mask on saved photos.
      */
     val smart: Boolean = true,
+    /**
+     * Fisheye converter accessory ([Lens.fisheye]): the picture bulges from the middle, corners
+     * kept. Not part of the look, so [intensity] doesn't scale it.
+     */
+    val fisheye: Boolean = false,
+    /** Edge blur accessory ([Lens.edgeWeight]): sharp middle, soft edges and corners. Not scaled by [intensity]. */
+    val edgeBlur: Boolean = false,
 ) {
     /**
      * Preset base + user offset, kept in 0..1: 0 = crisp phone-like sharpening, ~0.44 = neutral,
@@ -76,8 +83,8 @@ data class Look(
 
     /**
      * The same picture without the look, for a before/after comparison: no colour (intensity 0),
-     * no grain, vignette, glow, lens effects or scene step, and softness set to the neutral point
-     * where the unsharp mask does nothing.
+     * no grain, vignette, glow, lens effects, accessories or scene step, and softness set to the
+     * neutral point where the unsharp mask does nothing.
      */
     fun original(): Look = copy(
         intensity = 0f,
@@ -85,6 +92,8 @@ data class Look(
         vignette = false,
         glow = false,
         smart = false,
+        fisheye = false,
+        edgeBlur = false,
         softness = NEUTRAL_SOFTNESS - preset.softness + DEFAULT_SOFTNESS,
     )
 

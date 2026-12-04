@@ -11,7 +11,9 @@ import kotlin.math.roundToInt
  * photo, the "LCD" viewfinder and the desktop tests. The GPU viewfinder shader mirrors
  * these steps one for one (see GlViewfinder in the app module):
  *
- * 1. optics: sharpen / soften (less sharpening on skin with [Scene.skinGuard])
+ * 0. lens accessories ([Lens]): the fisheye bends the picture first (and the scene with it)
+ * 1. optics: colour fringes, sharpen / soften (less sharpening on skin with [Scene.skinGuard]),
+ *    micro-contrast, then the edge blur accessory
  * 2. colour: the scene's light and highlight shoulder ([Scene]), then one 3D LUT lookup
  *    ([Preset.grade]: white balance + exposure → channel mixer → per-hue tune → tone curve →
  *    saturation → split toning, or an imported LUT), blended with the original by `intensity`
@@ -37,6 +39,17 @@ object VintageEngine {
         // A full-size photo is too big for the per-thread scratch, so each optics step used to
         // allocate a buffer as big as the photo (48 MB at 12 MP). They now share one.
         val big = if (w * h > Softness.SCRATCH_MAX) lazy(LazyThreadSafetyMode.NONE) { IntArray(w * h) } else null
+        // the fisheye converter sits in front of everything: the picture, and where the person is
+        var sc = scene
+        if (look.fisheye) {
+            Lens.fisheye(px, w, h, parallel, big?.value)
+            sc = Lens.fisheyeScene(scene, w, h)
+        }
+        // the edge blur's soft copy is taken from the lens image, before the camera's own optics
+        // (the GPU blurs the raw camera frame the same way; a wide blur hides the difference)
+        val edge = if (look.edgeBlur) {
+            Bloom.build(px, w, h, threshold = null, parallel = parallel, smallSide = Lens.EDGE_SMALL_SIDE, radius = Lens::edgeBlurRadius)
+        } else null
         // the lens first: colour fringes, then its sharpness (crisper in the centre than the corners)
         val ca = look.aberration
         if (abs(ca) * longSide * 0.5f > 0.1f) Aberration.apply(px, w, h, ca, parallel, big?.value)
@@ -45,8 +58,8 @@ object VintageEngine {
         if (abs(k) > 0.02f || abs(kEdge) > 0.02f) {
             val radius = max(1, look.softRadius(longSide).roundToInt())
             // skin is spared the sharpening (pores, fine lines), not the softening
-            val guard = if (k > 0f || kEdge > 0f) scene.skinGuard else 0f
-            Softness.apply(px, w, h, k, radius, parallel, kEdge, big?.value, guard, scene.mask)
+            val guard = if (k > 0f || kEdge > 0f) sc.skinGuard else 0f
+            Softness.apply(px, w, h, k, radius, parallel, kEdge, big?.value, guard, sc.mask)
         }
         // wider mask on top: flattens (or boosts) mid-size detail, the micro-contrast of the optics
         val microK = look.microK
@@ -55,8 +68,9 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
+        if (edge != null) Lens.mixEdgeBlur(px, w, h, edge, parallel)
         forRows(h, parallel) { y0, y1 ->
-            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene) else colorPass(px, w, y0, y1, look)
+            if (sc.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, sc) else colorPass(px, w, y0, y1, look)
         }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
@@ -619,14 +633,22 @@ object VintageEngine {
             }
         }
 
-        /** [parallel] splits the downsampling (one read of every pixel) over all cores. */
-        fun build(px: IntArray, w: Int, h: Int, threshold: Float, parallel: Boolean = false): Map {
-            val ds = max(1, min(w, h) / BLOOM_SMALL_SIDE)
+        /**
+         * [parallel] splits the downsampling (one read of every pixel) over all cores. A null
+         * [threshold] keeps the whole picture (the edge blur's soft copy); [smallSide] is the
+         * map's short side at least, [radius] the box-blur radius for the map's actual short side.
+         */
+        fun build(
+            px: IntArray, w: Int, h: Int, threshold: Float?, parallel: Boolean = false,
+            smallSide: Int = BLOOM_SMALL_SIDE,
+            radius: (Int) -> Int = { short -> max(2, short / 24) },
+        ): Map {
+            val ds = max(1, min(w, h) / smallSide)
             val sw = max(1, w / ds)
             val sh = max(1, h / ds)
             val data = FloatArray(sw * sh * 3)
             val norm = 1f / (ds * ds * 255f)
-            val invRange = 1f / (1f - threshold)
+            val invRange = if (threshold == null) 0f else 1f / (1f - threshold)
             // Each band of output rows reads its own input rows and writes its own data: no sharing.
             forRows(sh, parallel) { sy0, sy1 ->
                 for (sy in sy0 until sy1) {
@@ -641,14 +663,14 @@ object VintageEngine {
                         }
                         val r = ar * norm; val g = ag * norm; val b = ab * norm
                         val l = 0.299f * r + 0.587f * g + 0.114f * b
-                        val k = ((l - threshold) * invRange).coerceIn(0f, 1f)
+                        val k = if (threshold == null) 1f else ((l - threshold) * invRange).coerceIn(0f, 1f)
                         val o = (sy * sw + sx) * 3
                         data[o] = r * k; data[o + 1] = g * k; data[o + 2] = b * k
                     }
                 }
             }
-            val radius = max(2, min(sw, sh) / 24)
-            repeat(3) { boxBlur(data, sw, sh, radius) }
+            val r = radius(min(sw, sh))
+            repeat(3) { boxBlur(data, sw, sh, r) }
             return Map(sw, sh, sw.toFloat() / w, sh.toFloat() / h, data)
         }
 

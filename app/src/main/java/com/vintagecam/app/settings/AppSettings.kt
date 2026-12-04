@@ -77,6 +77,10 @@ data class AppSettings(
     val bokeh: Boolean = false,
     /** Smart look ([Look.smart]): adapts each photo to the faces in it. */
     val smart: Boolean = true,
+    /** Fisheye converter accessory ([Look.fisheye]). */
+    val fisheye: Boolean = true,
+    /** Edge blur accessory ([Look.edgeBlur]). */
+    val edgeBlur: Boolean = true,
 ) {
     fun intensityFor(id: String): Float = intensities[id] ?: 1f
 
@@ -88,6 +92,8 @@ data class AppSettings(
         glow = glow,
         softness = softness,
         smart = smart,
+        fisheye = fisheye,
+        edgeBlur = edgeBlur,
     )
 }
 
@@ -148,6 +154,8 @@ class SettingsStore(context: Context) {
             lowLight = prefs.getBoolean("lowLight", d.lowLight),
             bokeh = prefs.getBoolean("bokeh", d.bokeh),
             smart = prefs.getBoolean("smart", d.smart),
+            fisheye = prefs.getBoolean("fisheye", d.fisheye),
+            edgeBlur = prefs.getBoolean("edgeBlur", d.edgeBlur),
         )
     }
 
@@ -178,6 +186,8 @@ class SettingsStore(context: Context) {
             putBoolean("lowLight", s.lowLight)
             putBoolean("bokeh", s.bokeh)
             putBoolean("smart", s.smart)
+            putBoolean("fisheye", s.fisheye)
+            putBoolean("edgeBlur", s.edgeBlur)
         }.apply()
     }
 
