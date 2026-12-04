@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -31,6 +34,17 @@ class PowerGuard(private val context: Context) {
         override fun onReceive(c: Context, intent: Intent) = refresh()
     }
     private var started = false
+    private val handler = Handler(Looper.getMainLooper())
+    /**
+     * The thermal status only changes once the phone already throttles; the headroom forecast
+     * says where it is heading, so it is checked every [HEADROOM_POLL_MS] while running.
+     */
+    private val poll = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, HEADROOM_POLL_MS)
+        }
+    }
 
     fun start() {
         if (started) return
@@ -47,11 +61,13 @@ class PowerGuard(private val context: Context) {
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
         refresh()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) handler.postDelayed(poll, HEADROOM_POLL_MS)
     }
 
     fun stop() {
         if (!started) return
         started = false
+        handler.removeCallbacks(poll)
         runCatching { pm.removeThermalStatusListener(thermalListener) }
         runCatching { context.unregisterReceiver(saverReceiver) }
     }
@@ -62,9 +78,15 @@ class PowerGuard(private val context: Context) {
 
     private fun read(): Status {
         val thermal = runCatching { pm.currentThermalStatus }.getOrDefault(PowerManager.THERMAL_STATUS_NONE)
+        // 1.0 = severe throttling within the forecast; NaN when unknown or asked too often
+        val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { pm.getThermalHeadroom(FORECAST_S) }.getOrDefault(Float.NaN)
+        } else Float.NaN
         return when {
-            thermal >= PowerManager.THERMAL_STATUS_SEVERE -> Status(Level.HOT, "Máy đang rất nóng")
-            thermal >= PowerManager.THERMAL_STATUS_LIGHT -> Status(Level.WARM, "Máy đang ấm")
+            thermal >= PowerManager.THERMAL_STATUS_SEVERE || headroom >= HOT_HEADROOM ->
+                Status(Level.HOT, "Máy đang rất nóng")
+            thermal >= PowerManager.THERMAL_STATUS_LIGHT || headroom >= WARM_HEADROOM ->
+                Status(Level.WARM, "Máy đang ấm")
             pm.isPowerSaveMode -> Status(Level.WARM, "Đang tiết kiệm pin")
             else -> Status(Level.NORMAL, null)
         }
@@ -72,5 +94,11 @@ class PowerGuard(private val context: Context) {
 
     private companion object {
         const val TAG = "PowerGuard"
+        const val HEADROOM_POLL_MS = 10_000L
+        /** How far ahead the headroom is forecast, in seconds. */
+        const val FORECAST_S = 10
+        /** Headroom at which the viewfinder backs off (warm), and further (hot), ahead of throttling. */
+        const val WARM_HEADROOM = 0.75f
+        const val HOT_HEADROOM = 0.92f
     }
 }

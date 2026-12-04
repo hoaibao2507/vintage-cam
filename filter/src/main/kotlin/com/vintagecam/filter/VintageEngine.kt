@@ -184,6 +184,9 @@ object VintageEngine {
         val blotchy = f.chromaCell > CLUMP_MIN
         val invChromaCell = 1f / f.chromaCell
         val gs = FloatArray(3)
+        val grainNoise = NoiseRow(seed)
+        val chromaR = NoiseRow(seed + CHROMA_SEED_R)
+        val chromaB = NoiseRow(seed + CHROMA_SEED_B)
 
         for (y in y0 until y1) {
             var rng = (seed * -0x61c88647) xor ((y + 1) * -0x7a143595) or 1
@@ -213,7 +216,7 @@ object VintageEngine {
 
                 if (grain > 0f) {
                     val v = if (clumped) {
-                        valueNoise(x * invCell, y * invCell, seed) * CLUMP_GAIN
+                        grainNoise.at(x * invCell, y * invCell) * CLUMP_GAIN
                     } else {
                         rng = xorshift(rng); val u1 = (rng ushr 8) * INV_2_24
                         rng = xorshift(rng); val u2 = (rng ushr 8) * INV_2_24
@@ -230,8 +233,8 @@ object VintageEngine {
                             // two independent fields (other seeds), same spread as the per-pixel draw
                             val cx2 = x * invChromaCell
                             val cy2 = y * invChromaCell
-                            u3 = valueNoise(cx2, cy2, seed + CHROMA_SEED_R) * CHROMA_BLOTCH_GAIN
-                            u4 = valueNoise(cx2, cy2, seed + CHROMA_SEED_B) * CHROMA_BLOTCH_GAIN
+                            u3 = chromaR.at(cx2, cy2) * CHROMA_BLOTCH_GAIN
+                            u4 = chromaB.at(cx2, cy2) * CHROMA_BLOTCH_GAIN
                         } else {
                             rng = xorshift(rng); u3 = (rng ushr 8) * INV_2_24 - 0.5f
                             rng = xorshift(rng); u4 = (rng ushr 8) * INV_2_24 - 0.5f
@@ -280,6 +283,36 @@ object VintageEngine {
         val top = a + (b - a) * tx
         val bottom = c + (d - c) * tx
         return top + (bottom - top) * ty
+    }
+
+    /**
+     * [valueNoise] for a pass that walks rows left to right: a lattice cell spans several pixels,
+     * so its four corner values are kept while x stays in it, and two are reused when it moves
+     * one cell on. Same values as [valueNoise], for a fraction of the hashing. One per thread.
+     */
+    private class NoiseRow(private val seed: Int) {
+        private var cx = Int.MIN_VALUE
+        private var cy = Int.MIN_VALUE
+        private var a = 0f; private var b = 0f; private var c = 0f; private var d = 0f
+
+        fun at(x: Float, y: Float): Float {
+            val ix = x.toInt(); val iy = y.toInt()
+            if (ix != cx || iy != cy) {
+                if (iy == cy && ix == cx + 1) {
+                    a = b; c = d
+                } else {
+                    a = lattice(ix, iy, seed); c = lattice(ix, iy + 1, seed)
+                }
+                b = lattice(ix + 1, iy, seed); d = lattice(ix + 1, iy + 1, seed)
+                cx = ix; cy = iy
+            }
+            var tx = x - ix; var ty = y - iy
+            tx = tx * tx * (3f - 2f * tx)
+            ty = ty * ty * (3f - 2f * ty)
+            val top = a + (b - a) * tx
+            val bottom = c + (d - c) * tx
+            return top + (bottom - top) * ty
+        }
     }
 
     private fun lattice(x: Int, y: Int, seed: Int): Float {
@@ -361,7 +394,7 @@ object VintageEngine {
         ) {
             val tmp = work ?: scratchFor(w * h)
             forRows(h, parallel) { y0, y1 -> blurRows(px, tmp, w, radius, y0, y1) }
-            forRows(w, parallel) { x0, x1 -> blurColsAndMix(tmp, px, w, h, radius, k, kEdge, x0, x1, skinGuard, mask) }
+            forRows(h, parallel) { y0, y1 -> blurColsAndMix(tmp, px, w, h, radius, k, kEdge, y0, y1, skinGuard, mask) }
         }
 
         /** A buffer of at least [n] pixels: reused per thread for preview-sized frames. */
@@ -391,9 +424,14 @@ object VintageEngine {
             }
         }
 
-        /** Vertical blur of [blur] fused with the final mix into [px] (no extra buffer). */
+        /**
+         * Vertical blur of [blur] fused with the final mix into [px] (no extra buffer), for rows
+         * [y0] until [y1]. It walks the picture row by row with one running sum per column, so
+         * memory is read in order: walking it column by column jumps a whole row per step and
+         * misses the cache on every pixel of a full-size photo.
+         */
         private fun blurColsAndMix(
-            blur: IntArray, px: IntArray, w: Int, h: Int, r: Int, kc: Float, ke: Float, x0: Int, x1: Int,
+            blur: IntArray, px: IntArray, w: Int, h: Int, r: Int, kc: Float, ke: Float, y0: Int, y1: Int,
             guard: Float, mask: SubjectMask?,
         ) {
             val inv = 1f / (2 * r + 1)
@@ -402,37 +440,48 @@ object VintageEngine {
             val invCx = 1f / max(cx, 1f)
             val invCy = 1f / max(cy, 1f)
             val dk = (ke - kc) * 0.5f
-            for (x in x0 until x1) {
-                val nx = (x - cx) * invCx
-                val kx = kc + dk * nx * nx
-                var sr = 0; var sg = 0; var sb = 0
-                for (kk in -r..r) {
-                    val c = blur[kk.coerceIn(0, h - 1) * w + x]
-                    sr += (c shr 16) and 0xff; sg += (c shr 8) and 0xff; sb += c and 0xff
-                }
-                for (y in 0 until h) {
-                    val ny = (y - cy) * invCy
-                    var k = kx + dk * ny * ny
-                    val i = y * w + x
+            // per column: the amount's horizontal part, and the running r/g/b sums of the window
+            val kx = FloatArray(w) { x -> val nx = (x - cx) * invCx; kc + dk * nx * nx }
+            val sum = IntArray(w * 3)
+            for (kk in -r..r) addRow(blur, sum, w, (y0 + kk).coerceIn(0, h - 1), 1)
+            for (y in y0 until y1) {
+                val ny = (y - cy) * invCy
+                val ky = dk * ny * ny
+                val row = y * w
+                val v = (y + 0.5f) / h
+                for (x in 0 until w) {
+                    var k = kx[x] + ky
+                    val i = row + x
                     val o = px[i]
                     val oRed = (o shr 16) and 0xff
                     val oGreen = (o shr 8) and 0xff
                     val oBlue = o and 0xff
                     if (guard > 0f && k > 0f) {
                         var s = Scene.skin(oRed * INV255, oGreen * INV255, oBlue * INV255)
-                        if (s > 0f && mask != null) s *= mask.sample((x + 0.5f) / w, (y + 0.5f) / h)
+                        if (s > 0f && mask != null) s *= mask.sample((x + 0.5f) / w, v)
                         k *= 1f - guard * s
                     }
-                    val nr = oRed + k * (oRed - sr * inv)
-                    val ng = oGreen + k * (oGreen - sg * inv)
-                    val nb = oBlue + k * (oBlue - sb * inv)
+                    val j = x * 3
+                    val nr = oRed + k * (oRed - sum[j] * inv)
+                    val ng = oGreen + k * (oGreen - sum[j + 1] * inv)
+                    val nb = oBlue + k * (oBlue - sum[j + 2] * inv)
                     px[i] = (0xff shl 24) or (clampByte(nr) shl 16) or (clampByte(ng) shl 8) or clampByte(nb)
-                    val cin = blur[min(y + r + 1, h - 1) * w + x]
-                    val cout = blur[max(y - r, 0) * w + x]
-                    sr += ((cin shr 16) and 0xff) - ((cout shr 16) and 0xff)
-                    sg += ((cin shr 8) and 0xff) - ((cout shr 8) and 0xff)
-                    sb += (cin and 0xff) - (cout and 0xff)
                 }
+                // slide the window down one row
+                addRow(blur, sum, w, min(y + r + 1, h - 1), 1)
+                addRow(blur, sum, w, max(y - r, 0), -1)
+            }
+        }
+
+        /** Adds ([sign] 1) or removes (-1) row [y] of [src] to the per-column r/g/b [sum]s. */
+        private fun addRow(src: IntArray, sum: IntArray, w: Int, y: Int, sign: Int) {
+            val row = y * w
+            for (x in 0 until w) {
+                val c = src[row + x]
+                val j = x * 3
+                sum[j] += sign * ((c shr 16) and 0xff)
+                sum[j + 1] += sign * ((c shr 8) and 0xff)
+                sum[j + 2] += sign * (c and 0xff)
             }
         }
 

@@ -311,9 +311,20 @@ fun CameraScreen(
 
     // Heat and Battery Saver: the viewfinder backs off before the system has to throttle.
     val power = remember { PowerGuard(context.applicationContext) }
-    DisposableEffect(power) {
-        power.start()
-        onDispose { power.stop() }
+    // Only while the app is on screen: in the background the camera is off anyway.
+    DisposableEffect(power, owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> power.start()
+                Lifecycle.Event.ON_STOP -> power.stop()
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            power.stop()
+        }
     }
     val powerStatus by power.status.collectAsStateWithLifecycle()
     // Back off at once, but only work harder again after things have stayed calm for a while,

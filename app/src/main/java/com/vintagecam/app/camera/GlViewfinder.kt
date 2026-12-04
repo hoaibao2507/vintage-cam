@@ -217,6 +217,16 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var refH = 0
         private var refAt = 0L
         private var refBuf: ByteBuffer? = null
+        // Read back through a pixel buffer, a frame late: a plain glReadPixels makes the CPU wait
+        // for the GPU to finish the frame, several times a second.
+        private val refPbo = IntArray(1)
+        private var refPboSize = 0
+        private var refPending = false
+        private var pendW = 0
+        private var pendH = 0
+        /** The camera stream the pending read came from: after a switch it is dropped, not used. */
+        private var pendFrom: CamSurface? = null
+        private var usePbo = true
         private val identity = FloatArray(16).also { android.opengl.Matrix.setIdentityM(it, 0) }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -244,6 +254,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 refFbo[0] = 0
                 refW = 0
                 refH = 0
+                refPbo[0] = 0
+                refPboSize = 0
+                refPending = false
+                pendFrom = null
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 aPos = GLES20.glGetAttribLocation(program, "aPos")
                 // Without the blur program the viewfinder still works, just without glow.
@@ -346,7 +360,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 val now = android.os.SystemClock.uptimeMillis()
                 if (sink != null && now - refAt >= REF_INTERVAL_MS) {
                     refAt = now
-                    readReference(cs)?.let { sink(it, refW, refH) }
+                    readReference(cs, sink)
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "draw failed", t)
@@ -402,14 +416,20 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         /**
          * Draws the whole camera frame, ungraded (pass 3, no centre-crop), into a small target
-         * and reads it back as ARGB pixels. Runs right after [draw], whose program and camera
-         * texture are still bound. Null if the target can't be made.
+         * and hands its ARGB pixels to [sink]. Runs right after [draw], whose program and camera
+         * texture are still bound. With a pixel buffer the pixels of the previous call are
+         * handed over and this frame's are only requested, so nothing waits on the GPU; the
+         * reference is then one interval ([REF_INTERVAL_MS]) old, which nothing notices.
          */
-        private fun readReference(cs: CamSurface): IntArray? {
+        private fun readReference(cs: CamSurface, sink: (IntArray, Int, Int) -> Unit) {
+            if (usePbo && refPending) {
+                val px = collectReference()
+                if (px != null && pendFrom === cs) sink(px, pendW, pendH)
+            }
             val s = REF_LONG_SIDE.toFloat() / max(cs.width, cs.height)
             val w = max(8, (cs.width * s).toInt())
             val h = max(8, (cs.height * s).toInt())
-            if (!ensureRefTarget(w, h)) return null
+            if (!ensureRefTarget(w, h)) return
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, refFbo[0])
             GLES20.glViewport(0, 0, w, h)
             GLES20.glUseProgram(program)
@@ -417,21 +437,68 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, identity, 0)
             GLES20.glUniform1i(u("uPass"), 3)
             drawQuad(aPos)
-            val buf = refBuf?.takeIf { it.capacity() >= w * h * 4 }
-                ?: ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder()).also { refBuf = it }
-            buf.rewind()
-            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            val bytes = w * h * 4
+            if (usePbo && ensureRefPbo(bytes)) {
+                GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, refPbo[0])
+                GLES30.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, 0)
+                GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                refPending = true
+                pendFrom = cs
+                pendW = w
+                pendH = h
+            } else {
+                val buf = refBuf?.takeIf { it.capacity() >= bytes }
+                    ?: ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()).also { refBuf = it }
+                buf.rewind()
+                GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+                buf.rewind()
+                sink(rgbaToArgb(buf, w * h), w, h)
+            }
             GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, uvToTex, 0)
             GLES20.glUniform1i(u("uPass"), 0)
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
             GLES20.glViewport(0, 0, viewW, viewH)
-            val px = IntArray(w * h)
-            for (i in px.indices) {
-                val o = i * 4
-                val r = buf.get(o).toInt() and 0xff
-                val g = buf.get(o + 1).toInt() and 0xff
-                val b = buf.get(o + 2).toInt() and 0xff
-                px[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        /** The pixels the last [readReference] asked for; null (and no more buffers) if mapping fails. */
+        private fun collectReference(): IntArray? {
+            refPending = false
+            val n = pendW * pendH
+            GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, refPbo[0])
+            val mapped = GLES30.glMapBufferRange(GLES30.GL_PIXEL_PACK_BUFFER, 0, n * 4, GLES30.GL_MAP_READ_BIT) as? ByteBuffer
+            val px = mapped?.let { rgbaToArgb(it.order(ByteOrder.nativeOrder()), n) }
+            if (mapped != null) GLES30.glUnmapBuffer(GLES30.GL_PIXEL_PACK_BUFFER)
+            GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+            if (px == null) {
+                Log.w(TAG, "pixel buffer readback unavailable: reading the reference directly")
+                usePbo = false
+            }
+            return px
+        }
+
+        private fun ensureRefPbo(bytes: Int): Boolean {
+            if (refPbo[0] == 0) GLES20.glGenBuffers(1, refPbo, 0)
+            if (refPbo[0] == 0) {
+                usePbo = false
+                return false
+            }
+            if (refPboSize != bytes) {
+                GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, refPbo[0])
+                GLES20.glBufferData(GLES30.GL_PIXEL_PACK_BUFFER, bytes, null, GLES30.GL_STREAM_READ)
+                GLES20.glBindBuffer(GLES30.GL_PIXEL_PACK_BUFFER, 0)
+                refPboSize = bytes
+            }
+            return true
+        }
+
+        /** [n] RGBA pixels (GL's byte order) as ARGB ints, read as whole ints rather than byte by byte. */
+        private fun rgbaToArgb(buf: ByteBuffer, n: Int): IntArray {
+            val px = IntArray(n)
+            // little-endian: the bytes R, G, B, A read as one int are 0xAABBGGRR
+            buf.asIntBuffer().get(px, 0, n)
+            for (i in 0 until n) {
+                val v = px[i]
+                px[i] = (v and 0x0000ff00) or ((v and 0xff) shl 16) or ((v ushr 16) and 0xff) or (0xff shl 24)
             }
             return px
         }
@@ -1001,6 +1068,12 @@ float hash(vec2 p) {
 
 // Smooth value noise at q (lattice units): a triangular -1..1 value per lattice point, blended
 // with smoothstep weights (VintageEngine.valueNoise; same kind of noise, not the same pattern).
+vec2 hash2(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
 float valueNoise(vec2 q, float seed) {
     vec2 i = floor(q);
     vec2 f = fract(q);
@@ -1010,6 +1083,20 @@ float valueNoise(vec2 q, float seed) {
     float b = hash(o + vec2(1.0, 0.0)) + hash(o + vec2(18.3, 17.3)) - 1.0;
     float c = hash(o + vec2(0.0, 1.0)) + hash(o + vec2(17.3, 18.3)) - 1.0;
     float d = hash(o + vec2(1.0, 1.0)) + hash(o + 18.3) - 1.0;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Two independent value-noise fields from one lattice walk (the red and blue colour noise):
+// half the hashing of two valueNoise calls.
+vec2 valueNoise2(vec2 q, float seed) {
+    vec2 i = floor(q);
+    vec2 f = fract(q);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 o = i + seed;
+    vec2 a = hash2(o) + hash2(o + 17.3) - 1.0;
+    vec2 b = hash2(o + vec2(1.0, 0.0)) + hash2(o + vec2(18.3, 17.3)) - 1.0;
+    vec2 c = hash2(o + vec2(0.0, 1.0)) + hash2(o + vec2(17.3, 18.3)) - 1.0;
+    vec2 d = hash2(o + vec2(1.0, 1.0)) + hash2(o + 18.3) - 1.0;
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -1140,9 +1227,9 @@ void main() {
             float u4;
             if (uChromaCell > 1.2) {
                 // CCD colour noise: soft blotches, coarser than the grain (VintageEngine's chroma)
-                vec2 cq = vUv * uViewSize / uChromaCell;
-                u3 = valueNoise(cq, uSeed + 311.7) * 0.955;
-                u4 = valueNoise(cq, uSeed + 547.3) * 0.955;
+                vec2 u = valueNoise2(vUv * uViewSize / uChromaCell, uSeed + 311.7) * 0.955;
+                u3 = u.x;
+                u4 = u.y;
             } else {
                 u3 = hash(p + 41.7) - 0.5;
                 u4 = hash(p + 73.1) - 0.5;
