@@ -17,7 +17,6 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -214,7 +213,6 @@ class VintageCamera(private val context: Context) {
         }, mainExecutor)
     }
 
-    @androidx.annotation.OptIn(markerClass = [ExperimentalZeroShutterLag::class])
     private fun bindNow(
         provider: ProcessCameraProvider,
         ext: ExtensionsManager?,
@@ -270,16 +268,11 @@ class VintageCamera(private val context: Context) {
                 analysis = a
                 useCases += a
             }
-            // Zero shutter lag: the camera keeps the last frames in a ring buffer and the photo is
-            // the one from the moment the shutter was pressed, instead of a new capture started
-            // after it (0.1–0.3 s sooner, and the moment the viewfinder showed). CameraX itself
-            // falls back to the normal capture where the phone can't reprocess frames, on phones
-            // known to misbehave, and for shots the real flash lights. Not under an extension
-            // (portrait mode), which takes its own pictures.
-            val captureMode = if (selector === base) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
-            else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+            // Not zero shutter lag (CAPTURE_MODE_ZERO_SHUTTER_LAG), tried and dropped: its ring
+            // buffer is an extra full-resolution stream running all the time, which lowered the
+            // viewfinder's frame rate and warmed the phone, for a 0.1–0.3 s quicker capture.
             val c = ImageCapture.Builder()
-                .setCaptureMode(captureMode)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .setResolutionSelector(stillResolution(captureLongSide))
                 .setTargetRotation(targetRotation)
                 .build()
