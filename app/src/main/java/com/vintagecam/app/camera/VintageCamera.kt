@@ -112,6 +112,8 @@ class VintageCamera(private val context: Context) {
      * the main lever on heat in that mode; an old camera's screen was choppy anyway.
      */
     @Volatile var lcdMaxFps: Int = 20
+    /** The LCD viewfinder is covered (photo viewer, import): its frames are dropped unprocessed. */
+    @Volatile var lcdPaused: Boolean = false
     private var lastLcdAt = 0L
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var targetRotation = Surface.ROTATION_0
@@ -525,7 +527,7 @@ class VintageCamera(private val context: Context) {
     private fun onFrame(image: ImageProxy) {
         // Frames beyond the cap are dropped before any work is done.
         val now = SystemClock.uptimeMillis()
-        if (now - lastLcdAt < 1000L / lcdMaxFps.coerceAtLeast(1)) {
+        if (lcdPaused || now - lastLcdAt < 1000L / lcdMaxFps.coerceAtLeast(1)) {
             image.close()
             return
         }

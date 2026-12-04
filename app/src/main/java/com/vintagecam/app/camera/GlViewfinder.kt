@@ -54,6 +54,19 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         }
 
     /**
+     * The viewfinder is covered (the photo viewer, the import screen): frames are still taken
+     * from the camera, so it keeps running, but nothing is drawn or read back, which leaves the
+     * GPU and CPU to the screen on top. Uncovering redraws the last frame at once.
+     */
+    @Volatile var hidden: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (!value) requestRender()
+            }
+        }
+
+    /**
      * Receives, every [REF_INTERVAL_MS], a small ungraded copy of the whole camera frame as this
      * shader samples it (ARGB pixels, width, height; sensor orientation, rows bottom-up). It is the
      * tone reference saved photos are matched to and the frame the viewfinder's [Scene] is read
@@ -347,6 +360,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 // Until we know how the frames are oriented, consume them and show black.
                 if (cs != null && !failed) runCatching { cs.st.updateTexImage() }
                 GLES20.glClearColor(0f, 0f, 0f, 1f)
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+                answerSnapshot(null)
+                return
+            }
+            if (hidden) {
+                // covered: take the frame so the camera never waits on us, draw nothing
+                runCatching { cs.st.updateTexImage() }
+                GLES20.glClearColor(outsideColor[0], outsideColor[1], outsideColor[2], 1f)
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
                 answerSnapshot(null)
                 return

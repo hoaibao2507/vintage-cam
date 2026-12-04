@@ -98,12 +98,23 @@ private const val PULL_CLOSE_SHARE = 0.15f
 /** …or flicked down faster than this (px/s). */
 private const val PULL_CLOSE_SPEED = 1800f
 
-/** Full-size photos recently opened in the viewer, so swiping back doesn't decode again. */
+/**
+ * Full-size photos recently opened in the viewer, so swiping back doesn't decode again. Holds the
+ * page on screen, the neighbours decoded ahead and a couple behind; the decoder hands out
+ * hardware bitmaps, so they sit in graphics memory rather than on the Java heap.
+ */
 private object FullImages {
-    private val cache = LruCache<String, ImageBitmap>(3)
+    private val cache = LruCache<String, ImageBitmap>(5)
     fun get(uri: Uri): ImageBitmap? = cache.get(uri.toString())
     fun put(uri: Uri, image: ImageBitmap) { cache.put(uri.toString(), image) }
 }
+
+/**
+ * One photo decodes at a time: the page on screen asks first, so it is never held up by the
+ * neighbours decoding ahead, and a big JPEG decode doesn't take every core from the UI.
+ */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+private val DecodeDispatcher = Dispatchers.IO.limitedParallelism(1)
 
 /**
  * The photos taken with the app, full screen, without leaving it. Swipe between them, pinch or
@@ -175,6 +186,9 @@ fun PhotoViewer(
                     scaleY = s
                 },
             key = { i -> photos.getOrNull(i)?.key ?: i },
+            // the photos either side are composed (and decoded) ahead, so a swipe lands on a
+            // sharp picture instead of a spinner or the small preview
+            beyondViewportPageCount = 1,
         ) { page ->
             photos.getOrNull(page)?.let { photo ->
                 ZoomableImage(
@@ -360,7 +374,7 @@ private fun ZoomableImage(
         val uri = photo.uri ?: return@produceState
         FullImages.get(uri)?.let { value = it; return@produceState }
         val side = context.resources.displayMetrics.let { max(it.widthPixels, it.heightPixels) }
-        val full = withContext(Dispatchers.IO) {
+        val full = withContext(DecodeDispatcher) {
             runCatching { Gallery.load(context, uri, (side * 1.25f).toInt().coerceIn(1600, 2600)).asImageBitmap() }.getOrNull()
         }
         if (full != null) {

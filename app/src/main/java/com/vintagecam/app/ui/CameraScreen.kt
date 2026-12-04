@@ -363,6 +363,22 @@ fun CameraScreen(
             cameraAsleep = false
         }
     }
+    // Meanwhile the viewfinder stops drawing as soon as the viewer has grown over it: rendering
+    // the look (and, in LCD mode, running the CPU engine) under an opaque screen made the
+    // viewer's opening and first swipes stutter. Uncovering redraws the last frame at once.
+    var viewfinderHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(covered) {
+        if (covered) {
+            delay(VIEWER_OPEN_MS)
+            viewfinderHidden = true
+        } else {
+            viewfinderHidden = false
+        }
+    }
+    LaunchedEffect(viewfinderHidden, glView) {
+        glView?.hidden = viewfinderHidden
+        cam.lcdPaused = viewfinderHidden
+    }
 
     LaunchedEffect(Unit) { luts.load() }
     LaunchedEffect(Unit) { refreshPhotos() }
@@ -1031,6 +1047,9 @@ private fun restored(photos: List<Photo>, p: PendingDelete): List<Photo> {
 
 /** How long a deletion can be undone. */
 private const val UNDO_MS = 4000L
+
+/** The viewer's opening animation (scale 260 ms), plus a frame: after it the viewfinder is covered. */
+private const val VIEWER_OPEN_MS = 300L
 
 /** LCD frames update ~25×/s; reading them here keeps recomposition local to this node. */
 @Composable
