@@ -14,8 +14,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.time.LocalDate
 
-enum class ViewfinderMode(val label: String) { SMOOTH("Mượt (GPU)"), LCD("LCD cổ") }
-
 enum class Resolution(val label: String, val longSide: Int) {
     MP2("2M", 1600), MP5("5M", 2592), MP8("8M", 3264), MP12("12M", 4000)
 }
@@ -52,7 +50,6 @@ data class AppSettings(
     val vignette: Boolean = true,
     val glow: Boolean = true,
     val softness: Float = Look.DEFAULT_SOFTNESS,
-    val viewfinder: ViewfinderMode = ViewfinderMode.SMOOTH,
     val resolution: Resolution = Resolution.MP5,
     val jpeg: JpegQuality = JpegQuality.HIGH,
     val ratio: AspectRatio = AspectRatio.R4_3,
@@ -130,7 +127,6 @@ class SettingsStore(context: Context) {
             vignette = prefs.getBoolean("vignette", d.vignette),
             glow = prefs.getBoolean("glow", d.glow),
             softness = prefs.getFloat("softness", d.softness),
-            viewfinder = enumOr("viewfinder", d.viewfinder),
             resolution = enumOr("resolution", d.resolution),
             jpeg = enumOr("jpeg", d.jpeg),
             ratio = enumOr("ratio", d.ratio),
@@ -160,7 +156,6 @@ class SettingsStore(context: Context) {
             putBoolean("vignette", s.vignette)
             putBoolean("glow", s.glow)
             putFloat("softness", s.softness)
-            putString("viewfinder", s.viewfinder.name)
             putString("resolution", s.resolution.name)
             putString("jpeg", s.jpeg.name)
             putString("ratio", s.ratio.name)

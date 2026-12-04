@@ -7,7 +7,6 @@ import android.graphics.ColorSpace
 import android.graphics.ImageFormat
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
-import android.os.SystemClock
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -16,7 +15,6 @@ import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
-import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -34,9 +32,7 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.SaveLocation
-import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.settings.WhiteBalance
-import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Presets
 import com.vintagecam.filter.Scene
@@ -61,11 +57,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Wraps CameraX. Two viewfinder modes:
- * - SMOOTH: Preview → [GlViewfinder] shader, full resolution and frame rate.
- * - LCD: small ImageAnalysis frames run through [VintageEngine] on the CPU — the
- *   slightly laggy, low-res look of an old camera's screen.
- * Photos are always developed by [VintageEngine] via [PhotoDeveloper].
+ * Wraps CameraX. The viewfinder is Preview → [GlViewfinder] shader, full resolution and frame
+ * rate; photos are developed by [VintageEngine] via [PhotoDeveloper].
  */
 class VintageCamera(private val context: Context) {
 
@@ -77,8 +70,6 @@ class VintageCamera(private val context: Context) {
         fun text(fallback: LocalDate = LocalDate.now()): String = format.format(date ?: fallback)
     }
 
-    private val _lcdFrame = MutableStateFlow<Bitmap?>(null)
-    val lcdFrame: StateFlow<Bitmap?> = _lcdFrame
     private val _zoom = MutableStateFlow(ZoomInfo())
     val zoom: StateFlow<ZoomInfo> = _zoom
     private val _lowLightSupported = MutableStateFlow(false)
@@ -87,18 +78,12 @@ class VintageCamera(private val context: Context) {
     private val _bokehSupported = MutableStateFlow(false)
     /**
      * Whether the bound camera offers the phone maker's portrait (bokeh) mode through CameraX
-     * Extensions, in the current viewfinder mode. The blur itself is the maker's processing.
+     * Extensions. The blur itself is the maker's processing.
      */
     val bokehSupported: StateFlow<Boolean> = _bokehSupported
     private val _aeAfLocked = MutableStateFlow(false)
     /** Focus and exposure are held where the user long-pressed (see [focusAt]). */
     val aeAfLocked: StateFlow<Boolean> = _aeAfLocked
-
-    /**
-     * While true the viewfinder shows the camera's picture without the look (the user is
-     * holding the look's name to compare). Photos are not affected.
-     */
-    @Volatile var compare: Boolean = false
 
     @Volatile var look: Look = Look(Presets.IXUS)
     @Volatile var stamp: Stamp? = null
@@ -107,14 +92,6 @@ class VintageCamera(private val context: Context) {
     @Volatile var lensFacing: Int = CameraSelector.LENS_FACING_BACK
         private set
 
-    /**
-     * LCD viewfinder frame cap. Each frame runs the full colour engine on the CPU, so this is
-     * the main lever on heat in that mode; an old camera's screen was choppy anyway.
-     */
-    @Volatile var lcdMaxFps: Int = 20
-    /** The LCD viewfinder is covered (photo viewer, import): its frames are dropped unprocessed. */
-    @Volatile var lcdPaused: Boolean = false
-    private var lastLcdAt = 0L
     private var flashMode = ImageCapture.FLASH_MODE_OFF
     private var targetRotation = Surface.ROTATION_0
     private var ev = 0f
@@ -134,7 +111,6 @@ class VintageCamera(private val context: Context) {
 
     private var camera: Camera? = null
     private var preview: Preview? = null
-    private var analysis: ImageAnalysis? = null
     private var capture: ImageCapture? = null
     private var boundOwner: LifecycleOwner? = null
 
@@ -149,7 +125,7 @@ class VintageCamera(private val context: Context) {
      * from frame to frame. Only touched on analysisExecutor (read by the GL thread via [sceneTarget]).
      */
     private var viewScene = Scene.NONE
-    /** The GPU viewfinder to hand [viewScene] to, in SMOOTH mode. */
+    /** The GPU viewfinder to hand [viewScene] to. */
     @Volatile private var sceneTarget: GlViewfinder? = null
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
@@ -160,14 +136,6 @@ class VintageCamera(private val context: Context) {
     /** At most one developed photo waits for (or is in) [saveExecutor]: bounds the memory in a burst. */
     private val saveSlot = Semaphore(1)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
-
-    // LCD viewfinder buffers (only touched on analysisExecutor).
-    private var rgba = ByteArray(0)
-    private var px = IntArray(0)
-    private var rotated = IntArray(0)
-    private val pool = arrayOfNulls<Bitmap>(3)
-    private var poolIndex = 0
-    private var frameNo = 0
 
     val hasFlashUnit: Boolean get() = camera?.cameraInfo?.hasFlashUnit() == true
     val isFront: Boolean get() = lensFacing == CameraSelector.LENS_FACING_FRONT
@@ -180,8 +148,7 @@ class VintageCamera(private val context: Context) {
     fun bind(
         owner: LifecycleOwner,
         lens: Int,
-        mode: ViewfinderMode,
-        glView: GlViewfinder?,
+        glView: GlViewfinder,
         captureLongSide: Int,
         bokeh: Boolean,
         onError: (String) -> Unit,
@@ -195,7 +162,7 @@ class VintageCamera(private val context: Context) {
             try {
                 val provider = future.get()
                 withExtensions(provider) { ext ->
-                    if (gen == bindGen) bindNow(provider, ext, owner, lens, mode, glView, captureLongSide, bokeh, onError)
+                    if (gen == bindGen) bindNow(provider, ext, owner, lens, glView, captureLongSide, bokeh, onError)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
@@ -220,19 +187,15 @@ class VintageCamera(private val context: Context) {
         ext: ExtensionsManager?,
         owner: LifecycleOwner,
         lens: Int,
-        mode: ViewfinderMode,
-        glView: GlViewfinder?,
+        glView: GlViewfinder,
         captureLongSide: Int,
         bokeh: Boolean,
         onError: (String) -> Unit,
     ) {
         try {
             val base = CameraSelector.Builder().requireLensFacing(lens).build()
-            // LCD mode needs ImageAnalysis next to the extension, which only some phones allow.
-            val canBokeh = ext != null && runCatching {
-                ext.isExtensionAvailable(base, ExtensionMode.BOKEH) &&
-                    (mode == ViewfinderMode.SMOOTH || ext.isImageAnalysisSupported(base, ExtensionMode.BOKEH))
-            }.getOrDefault(false)
+            val canBokeh = ext != null &&
+                runCatching { ext.isExtensionAvailable(base, ExtensionMode.BOKEH) }.getOrDefault(false)
             _bokehSupported.value = canBokeh
             val selector = if (bokeh && canBokeh) {
                 runCatching { ext!!.getExtensionEnabledCameraSelector(base, ExtensionMode.BOKEH) }
@@ -241,35 +204,23 @@ class VintageCamera(private val context: Context) {
             } else base
             boundOwner?.let { o -> camera?.cameraInfo?.zoomState?.removeObservers(o) }
             provider.unbindAll()
-            camera = null; preview = null; analysis = null; capture = null
+            camera = null; preview = null; capture = null
             refHist = null
-            _lcdFrame.value = null
             // a fresh session starts unlocked: the lock belonged to the old one
             _aeAfLocked.value = false
             sceneTarget?.onReference = null
-            sceneTarget = if (mode == ViewfinderMode.SMOOTH) glView else null
+            sceneTarget = glView
 
             val useCases = mutableListOf<UseCase>()
-            if (mode == ViewfinderMode.SMOOTH && glView != null) {
-                val p = Preview.Builder()
-                    .setResolutionSelector(resolution(Size(1440, 1080)))
-                    .build()
-                p.setSurfaceProvider(glView.surfaceProvider)
-                preview = p
-                useCases += p
-                // The tone reference that makes saved photos match what the viewfinder
-                // showed: the GPU reads back the very frames it draws (see onReference).
-                glView.onReference = { px, w, h -> analysisExecutor.execute { onReference(px, w, h) } }
-            } else {
-                val a = ImageAnalysis.Builder()
-                    .setResolutionSelector(resolution(Size(640, 480)))
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                    .build()
-                a.setAnalyzer(analysisExecutor, ::onFrame)
-                analysis = a
-                useCases += a
-            }
+            val p = Preview.Builder()
+                .setResolutionSelector(resolution(Size(1440, 1080)))
+                .build()
+            p.setSurfaceProvider(glView.surfaceProvider)
+            preview = p
+            useCases += p
+            // The tone reference that makes saved photos match what the viewfinder
+            // showed: the GPU reads back the very frames it draws (see onReference).
+            glView.onReference = { px, w, h -> analysisExecutor.execute { onReference(px, w, h) } }
             // Not zero shutter lag (CAPTURE_MODE_ZERO_SHUTTER_LAG), tried and dropped: its ring
             // buffer is an extra full-resolution stream running all the time, which lowered the
             // viewfinder's frame rate and warmed the phone, for a 0.1–0.3 s quicker capture.
@@ -326,8 +277,7 @@ class VintageCamera(private val context: Context) {
             } catch (e: Exception) {
                 Log.w(TAG, "unbind failed", e)
             }
-            analysis?.clearAnalyzer()
-            camera = null; preview = null; analysis = null; capture = null
+            camera = null; preview = null; capture = null
             refHist = null
             _aeAfLocked.value = false
         }, mainExecutor)
@@ -413,7 +363,7 @@ class VintageCamera(private val context: Context) {
     /**
      * Caps how many frames per second the sensor delivers (null = no cap). Fewer frames means
      * less work for the sensor, the ISP and the viewfinder at once, which is what heats the
-     * phone; the LCD mode's CPU cap ([lcdMaxFps]) only saves the last of those.
+     * phone.
      */
     fun setMaxFrameRate(cap: Int?) {
         if (cap == fpsCap) return
@@ -453,20 +403,6 @@ class VintageCamera(private val context: Context) {
         return Range(pick.first, pick.second)
     }
 
-    /**
-     * The LCD viewfinder's latest frame, at most [maxSide] px on its long side: an instant
-     * stand-in for a shot. Null in SMOOTH mode (see [GlViewfinder.snapshot]) or before a frame.
-     */
-    fun lcdSnapshot(maxSide: Int): Bitmap? {
-        val src = _lcdFrame.value ?: return null
-        // A copy: the analysis thread reuses its bitmaps for later frames.
-        val s = min(1f, maxSide.toFloat() / max(src.width, src.height))
-        return runCatching {
-            Bitmap.createScaledBitmap(src, max(1, (src.width * s).roundToInt()), max(1, (src.height * s).roundToInt()), true)
-                .let { if (it === src) src.copy(Bitmap.Config.ARGB_8888, false) else it }
-        }.getOrNull()
-    }
-
     /** Device orientation, so photos taken in landscape are saved in landscape. */
     fun setTargetRotation(rotation: Int) {
         if (rotation == targetRotation) return
@@ -488,7 +424,7 @@ class VintageCamera(private val context: Context) {
             _aeAfLocked.value = false
             applyInterop()
         }
-        val useCase: UseCase = preview ?: analysis ?: return
+        val useCase: UseCase = preview ?: return
         val rot = cam.cameraInfo.sensorRotationDegrees
         val contentAspect = if (rot % 180 == 90) 3f / 4f else 4f / 3f
         val sx = if (contentAspect > viewAspect) viewAspect / contentAspect else 1f
@@ -524,69 +460,8 @@ class VintageCamera(private val context: Context) {
     /** Counts focus requests, so only the latest one reports back. */
     private var focusGen = 0
 
-    private fun onFrame(image: ImageProxy) {
-        // Frames beyond the cap are dropped before any work is done.
-        val now = SystemClock.uptimeMillis()
-        if (lcdPaused || now - lastLcdAt < 1000L / lcdMaxFps.coerceAtLeast(1)) {
-            image.close()
-            return
-        }
-        lastLcdAt = now
-        try {
-            val w = image.width
-            val h = image.height
-            val plane = image.planes[0]
-            val rowStride = plane.rowStride
-            val pixelStride = plane.pixelStride
-            val buf = plane.buffer
-            buf.rewind()
-            val len = buf.remaining()
-            if (rgba.size < len) rgba = ByteArray(len)
-            buf.get(rgba, 0, len)
-            if (px.size != w * h) {
-                px = IntArray(w * h)
-                rotated = IntArray(w * h)
-            }
-            var o = 0
-            for (y in 0 until h) {
-                var i = y * rowStride
-                for (x in 0 until w) {
-                    val r = rgba[i].toInt() and 0xff
-                    val g = rgba[i + 1].toInt() and 0xff
-                    val b = rgba[i + 2].toInt() and 0xff
-                    px[o++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
-                    i += pixelStride
-                }
-            }
-
-            // The LCD frames come from the preview pipeline too: use them as the tone reference.
-            if (System.currentTimeMillis() - refTime >= REF_INTERVAL_MS) {
-                val hist = IntArray(3 * ToneMatch.BINS)
-                ToneMatch.accumulate(px, w * h, 3, hist)
-                refHist = hist
-                refTime = System.currentTimeMillis()
-                updateViewScene(px, w, h)
-            }
-
-            val degrees = image.imageInfo.rotationDegrees
-            val comparing = compare
-            if (!comparing) VintageEngine.process(px, w, h, look, frameNo++, parallel = true, scene = viewScene)
-            val dw = VintageEngine.rotate(px, w, h, degrees, isFront, rotated)
-            val dh = (w * h) / dw
-            if (!comparing) stamp?.let { DateStamp.draw(rotated, dw, dh, it.text(), it.color) }
-
-            val bmp = nextBitmap(dw, dh)
-            bmp.setPixels(rotated, 0, dw, 0, 0, dw, dh)
-            _lcdFrame.value = bmp
-        } catch (t: Throwable) {
-            Log.e(TAG, "frame failed", t)
-        } finally {
-            image.close()
-        }
-    }
-
     /**
-     * Smooth mode: a small ungraded frame read back from the GPU viewfinder (see
+     * A small ungraded frame read back from the GPU viewfinder (see
      * [GlViewfinder.onReference]). Its RGB histogram is the tone reference for the next photo,
      * and the viewfinder's scene is read from it, so both come from the pixels on screen.
      */
@@ -633,13 +508,6 @@ class VintageCamera(private val context: Context) {
             y += stepY
         }
         return hist
-    }
-
-    private fun nextBitmap(w: Int, h: Int): Bitmap {
-        poolIndex = (poolIndex + 1) % pool.size
-        val cur = pool[poolIndex]
-        if (cur != null && cur.width == w && cur.height == h) return cur
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { pool[poolIndex] = it }
     }
 
     /**
@@ -842,7 +710,6 @@ class VintageCamera(private val context: Context) {
     }
 
     fun shutdown() {
-        analysis?.clearAnalyzer()
         sceneTarget?.onReference = null
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
@@ -859,8 +726,6 @@ class VintageCamera(private val context: Context) {
         const val PREVIEW_DECODE_SIDE = 1024
         /** …and developed at most this big: sharp on a phone screen, ~10× less work than 12 MP. */
         const val PREVIEW_LONG_SIDE = 1440
-        /** How often the tone reference is refreshed from the preview stream. */
-        const val REF_INTERVAL_MS = 150L
         /** Share of the way the viewfinder's fitted highlight level moves toward a new frame's. */
         const val SCENE_EASE = 0.35f
     }

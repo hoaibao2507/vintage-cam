@@ -116,7 +116,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         requestRender()
     }
 
-    /** Called on the main thread if OpenGL setup fails, so the app can fall back to LCD mode. */
+    /** Called on the main thread if OpenGL setup fails, with a message for the user. */
     var onError: ((String) -> Unit)? = null
 
     private val renderer = VfRenderer()
@@ -915,7 +915,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             failed = true
             pending?.willNotProvideSurface()
             pending = null
-            mainExecutor.execute { onError?.invoke("Khung ngắm GPU lỗi, đã chuyển sang LCD: ${t.message}") }
+            mainExecutor.execute { onError?.invoke("Khung ngắm GPU lỗi: ${t.message}") }
         }
     }
 

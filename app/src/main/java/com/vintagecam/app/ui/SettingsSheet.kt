@@ -52,7 +52,6 @@ import com.vintagecam.app.settings.JpegQuality
 import com.vintagecam.app.settings.Resolution
 import com.vintagecam.app.settings.SaveLocation
 import com.vintagecam.app.settings.SettingsStore
-import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.update.AppUpdater
 import com.vintagecam.filter.Preset
 import com.vintagecam.filter.StampColor
@@ -174,10 +173,6 @@ fun SettingsSheet(
                         GlassChip("Glow", active = s.glow) { store.update { it.copy(glow = !it.glow) } }
                     }
                     Hint("Hạt: nhiễu cảm biến CCD · Vignette: tối bốn góc · Glow: vùng sáng loang nhẹ.")
-                    Gap()
-                    Label("Khung ngắm")
-                    SegmentedControl(ViewfinderMode.entries, s.viewfinder, { it.label }) { m -> store.update { it.copy(viewfinder = m) } }
-                    Hint("Mượt: nét, 30–60 fps. LCD cổ: thô và hơi giật như màn hình máy ảnh 2005.")
                     Gap()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassChip("Lưới bố cục", active = s.grid) { store.update { it.copy(grid = !it.grid) } }

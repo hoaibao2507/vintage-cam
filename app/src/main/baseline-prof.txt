@@ -10,6 +10,6 @@
 HSPLcom/vintagecam/app/**;->**(**)**
 Lcom/vintagecam/app/**;
 
-# The colour engine: LUT baking at start and the per-pixel loops of every photo and LCD frame.
+# The colour engine: LUT baking at start and the per-pixel loops of every photo.
 HSPLcom/vintagecam/filter/**;->**(**)**
 Lcom/vintagecam/filter/**;

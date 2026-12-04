@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 
 /**
  * Pure-Kotlin image pipeline working on ARGB_8888 pixels (IntArray). It renders the saved
- * photo, the "LCD" viewfinder and the desktop tests. The GPU viewfinder shader mirrors
+ * photo and the desktop tests. The GPU viewfinder shader mirrors
  * these steps one for one (see GlViewfinder in the app module):
  *
  * 1. optics: sharpen / soften (less sharpening on skin with [Scene.skinGuard])

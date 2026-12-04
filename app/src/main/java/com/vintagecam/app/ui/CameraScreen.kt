@@ -138,7 +138,6 @@ import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.app.settings.SettingsStore
-import com.vintagecam.app.settings.ViewfinderMode
 import com.vintagecam.app.settings.WhiteBalance
 import com.vintagecam.app.update.AppUpdater
 import com.vintagecam.filter.Look
@@ -177,7 +176,6 @@ fun CameraScreen(
     val preset = allPresets.firstOrNull { it.id == s.presetId } ?: Presets.IXUS
     val look = s.look(preset)
     val stamp = if (s.dateOn) VintageCamera.Stamp(s.stampFormat, s.stampColor, s.customDate) else null
-    val smooth = s.viewfinder == ViewfinderMode.SMOOTH
 
     var lens by remember { mutableIntStateOf(CameraSelector.LENS_FACING_BACK) }
     var glView by remember { mutableStateOf<GlViewfinder?>(null) }
@@ -336,19 +334,10 @@ fun CameraScreen(
     }
     LaunchedEffect(powerLevel, glView) {
         glView?.setQuality(powerLevel.ordinal)
-        cam.lcdMaxFps = when (powerLevel) {
-            PowerGuard.Level.NORMAL -> 20
-            PowerGuard.Level.WARM -> 12
-            PowerGuard.Level.HOT -> 8
-        }
-        // The sensor too: fewer frames for the sensor, the ISP and the viewfinder at once.
-        cam.setMaxFrameRate(
-            when (powerLevel) {
-                PowerGuard.Level.NORMAL -> null
-                PowerGuard.Level.WARM -> 24
-                PowerGuard.Level.HOT -> 15
-            },
-        )
+        // The sensor only when really hot: a lower frame rate is itself a choppy viewfinder, and
+        // the warm level (often reached within a minute, from the 10 s forecast) is handled by
+        // the lighter shader above.
+        cam.setMaxFrameRate(if (powerLevel == PowerGuard.Level.HOT) 24 else null)
     }
 
     // The viewer covers the viewfinder: after a moment, let the camera sleep. A quick look
@@ -364,7 +353,7 @@ fun CameraScreen(
         }
     }
     // Meanwhile the viewfinder stops drawing as soon as the viewer has grown over it: rendering
-    // the look (and, in LCD mode, running the CPU engine) under an opaque screen made the
+    // the look under an opaque screen made the
     // viewer's opening and first swipes stutter. Uncovering redraws the last frame at once.
     var viewfinderHidden by remember { mutableStateOf(false) }
     LaunchedEffect(covered) {
@@ -377,14 +366,12 @@ fun CameraScreen(
     }
     LaunchedEffect(viewfinderHidden, glView) {
         glView?.hidden = viewfinderHidden
-        cam.lcdPaused = viewfinderHidden
     }
 
     LaunchedEffect(Unit) { luts.load() }
     LaunchedEffect(Unit) { refreshPhotos() }
     LaunchedEffect(Unit) { AppUpdater.check(context, manual = false) }
     LaunchedEffect(look) { cam.look = look }
-    LaunchedEffect(comparing) { cam.compare = comparing }
     // a new session (other lens, woken up, rebound) starts with no focus mark
     LaunchedEffect(lens, cameraAsleep, bindGen) { focus = null }
     // The focus mark stays a moment after the last touch; a locked one stays until released.
@@ -417,14 +404,13 @@ fun CameraScreen(
     val bokehSupported by cam.bokehSupported.collectAsStateWithLifecycle()
     // The still stream is sized to the chosen resolution and portrait mode is a different
     // camera selector, so changing either rebinds the camera.
-    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution, s.bokeh, cameraAsleep) {
+    LaunchedEffect(lens, glView, bindGen, s.resolution, s.bokeh, cameraAsleep) {
         if (cameraAsleep) {
             cam.unbind()
             return@LaunchedEffect
         }
-        if (smooth && glView == null) return@LaunchedEffect
-        val mode = if (smooth) ViewfinderMode.SMOOTH else ViewfinderMode.LCD
-        cam.bind(owner, lens, mode, if (smooth) glView else null, s.resolution.longSide, s.bokeh) { message = it }
+        val view = glView ?: return@LaunchedEffect
+        cam.bind(owner, lens, view, s.resolution.longSide, s.bokeh) { message = it }
     }
     LaunchedEffect(message) { if (message != null) { delay(3000); message = null } }
     LaunchedEffect(hintGen) { if (hint != null) { delay(1400); hint = null } }
@@ -490,9 +476,7 @@ fun CameraScreen(
                             photos = withShotPicture(photos, key, bmp.asImageBitmap(), replace = false)
                         }
                     }
-                    val view = glView
-                    if (smooth && view != null) view.snapshot(POSTVIEW_SIDE, onSnapshot)
-                    else onSnapshot(cam.lcdSnapshot(POSTVIEW_SIDE))
+                    glView?.snapshot(POSTVIEW_SIDE, onSnapshot)
                     val ok = cam.captureAwait(
                         // A small developed copy arrives next: it takes the snapshot's place.
                         onPreview = { bmp -> photos = withShotPicture(photos, key, bmp.asImageBitmap(), replace = true) },
@@ -684,32 +668,25 @@ fun CameraScreen(
                             )
                             .onGloballyPositioned { glOrigin = it.positionInRoot() },
                     ) {
-                        if (smooth) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    GlViewfinder(ctx).also { v ->
-                                        v.cornerRadiusPx = ViewfinderCorner.value * ctx.resources.displayMetrics.density
-                                        v.outsideColor = floatArrayOf(CanvasColor.red, CanvasColor.green, CanvasColor.blue)
-                                        v.onError = { msg ->
-                                            message = msg
-                                            store.update { it.copy(viewfinder = ViewfinderMode.LCD) }
-                                        }
-                                        glView = v
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                                update = { v ->
-                                    v.look = look
-                                    v.compare = comparing
-                                    v.mirror = front
-                                    v.stamp = stamp?.let { GlViewfinder.Stamp(it.text(), it.color) }
-                                    v.setFrostRects(frost.toArray(glOrigin))
-                                },
-                                onRelease = { if (glView === it) glView = null },
-                            )
-                        } else {
-                            LcdPreview(cam)
-                        }
+                        AndroidView(
+                            factory = { ctx ->
+                                GlViewfinder(ctx).also { v ->
+                                    v.cornerRadiusPx = ViewfinderCorner.value * ctx.resources.displayMetrics.density
+                                    v.outsideColor = floatArrayOf(CanvasColor.red, CanvasColor.green, CanvasColor.blue)
+                                    v.onError = { msg -> message = msg }
+                                    glView = v
+                                }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            update = { v ->
+                                v.look = look
+                                v.compare = comparing
+                                v.mirror = front
+                                v.stamp = stamp?.let { GlViewfinder.Stamp(it.text(), it.color) }
+                                v.setFrostRects(frost.toArray(glOrigin))
+                            },
+                            onRelease = { if (glView === it) glView = null },
+                        )
                         if (s.grid) GridOverlay()
                         focus?.let { FocusMarker(it, locked = it.lock && aeAfLocked, ev = s.ev, viewWidth = vfSize.width) }
 
@@ -1050,20 +1027,6 @@ private const val UNDO_MS = 4000L
 
 /** The viewer's opening animation (scale 260 ms), plus a frame: after it the viewfinder is covered. */
 private const val VIEWER_OPEN_MS = 300L
-
-/** LCD frames update ~25×/s; reading them here keeps recomposition local to this node. */
-@Composable
-private fun LcdPreview(cam: VintageCamera) {
-    val frame by cam.lcdFrame.collectAsStateWithLifecycle()
-    frame?.let {
-        Image(
-            bitmap = it.asImageBitmap(),
-            contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
-        )
-    } ?: Box(Modifier.fillMaxSize().background(Color.Black))
-}
 
 /** Shows the look's name large for a moment after it changes. */
 @Composable
