@@ -42,7 +42,7 @@ class SceneTest {
     @Test
     fun clipLevelReadsTheLook() {
         // exposure above 1 and a white point below 1 clip early
-        assertTrue(Presets.FLASH.clipLevel < 0.9f)
+        assertTrue(Presets.FLASH.clipLevel < 0.95f)
         assertTrue(Presets.IXUS.clipLevel < 1f)
         assertEquals(1f, Preset(id = "id", name = "ID", lut = Lut3D.identity(17)).clipLevel, 0f)
     }

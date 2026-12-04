@@ -176,39 +176,46 @@ object Presets {
     )
 
     /**
-     * Point-and-shoot with the Xenon flash straight on, at a party: a cool-neutral (~5300 K)
-     * subject, bright pale skin, hard contrast, a background that falls into dark teal.
+     * Point-and-shoot with the Xenon flash straight on, at a party: clean, near-neutral daylight
+     * on the subject (the flash tube is ~5500 K, the camera balances for it), so skin comes out a
+     * little pale and even rather than red, with a bright sheen where the light lands; hard but
+     * not crushed contrast; the background, out of the flash's reach, falls into darkness while
+     * keeping its own colour. Greys stay grey: no teal or green cast over walls and ceilings.
      */
     val FLASH = Preset(
         id = "flash", name = "FLASH",
-        exposure = 1.06f,
-        wb = floatArrayOf(0.98f, 1.0f, 1.03f),
+        exposure = 1.02f,
+        // a hint cool and a hint magenta: the flash overpowers the room's (often green
+        // fluorescent) light near the subject
+        wb = floatArrayOf(0.99f, 0.985f, 1.015f),
         mixer = floatArrayOf(
-            1.10f, -0.07f, -0.03f,
-            -0.02f, 1.03f, -0.01f,
-            -0.02f, 0.03f, 0.99f,
+            1.04f, -0.03f, -0.01f,
+            -0.01f, 1.02f, -0.01f,
+            -0.01f, 0.02f, 0.99f,
         ),
         hues = HueTune(
-            red = HueBand(sat = 0.10f),
-            orange = HueBand(sat = -0.04f, lum = 0.03f),
-            yellow = HueBand(sat = -0.06f),
-            blue = HueBand(sat = 0.08f),
-            magenta = HueBand(sat = 0.10f),
+            // flash-lit skin reads paler and more even, not flushed
+            red = HueBand(sat = -0.02f),
+            orange = HueBand(sat = -0.10f, lum = 0.02f),
+            yellow = HueBand(sat = -0.04f),
+            aqua = HueBand(hue = 6f, sat = -0.04f),
+            blue = HueBand(sat = 0.06f, lum = -0.05f),
         ),
-        contrast = 0.60f,
-        gamma = 1.12f,
-        whitePoint = 0.90f,
-        blackLift = 0.0f,
-        saturation = 1.14f,
-        shadowTint = floatArrayOf(-0.006f, 0.010f, 0.026f),
-        highlightTint = floatArrayOf(0.004f, 0.006f, 0.010f),
+        contrast = 0.40f,
+        gamma = 1.04f,
+        whitePoint = 0.94f,
+        blackLift = 0.012f,
+        // the S-curve already adds colour; more would make faces flush
+        saturation = 1.0f,
+        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
+        highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // lighter than before the flash light: its fall-off darkens the background already; the
         // rest is the small flash tube's uneven cover at wide angle (darker corners)
-        vignette = 0.30f,
-        grain = 0.055f,
-        chromaNoise = 0.060f,
-        bloom = 0.42f,
-        bloomThreshold = 0.70f,
+        vignette = 0.26f,
+        grain = 0.045f,
+        chromaNoise = 0.040f,
+        bloom = 0.26f,
+        bloomThreshold = 0.76f,
         // crisper in the middle where the flash lands, soft corners
         softness = 0.45f,
         edgeSoftness = 0.30f,
