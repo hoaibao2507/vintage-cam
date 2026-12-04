@@ -87,6 +87,15 @@ class VintageCamera(private val context: Context) {
      * Extensions, in the current viewfinder mode. The blur itself is the maker's processing.
      */
     val bokehSupported: StateFlow<Boolean> = _bokehSupported
+    private val _aeAfLocked = MutableStateFlow(false)
+    /** Focus and exposure are held where the user long-pressed (see [focusAt]). */
+    val aeAfLocked: StateFlow<Boolean> = _aeAfLocked
+
+    /**
+     * While true the viewfinder shows the camera's picture without the look (the user is
+     * holding the look's name to compare). Photos are not affected.
+     */
+    @Volatile var compare: Boolean = false
 
     @Volatile var look: Look = Look(Presets.IXUS)
     @Volatile var stamp: Stamp? = null
@@ -226,6 +235,8 @@ class VintageCamera(private val context: Context) {
             camera = null; preview = null; analysis = null; capture = null
             refHist = null
             _lcdFrame.value = null
+            // a fresh session starts unlocked: the lock belonged to the old one
+            _aeAfLocked.value = false
             sceneTarget?.onReference = null
             sceneTarget = if (mode == ViewfinderMode.SMOOTH) glView else null
 
@@ -306,6 +317,7 @@ class VintageCamera(private val context: Context) {
             analysis?.clearAnalyzer()
             camera = null; preview = null; analysis = null; capture = null
             refHist = null
+            _aeAfLocked.value = false
         }, mainExecutor)
     }
 
@@ -399,8 +411,8 @@ class VintageCamera(private val context: Context) {
     }
 
     /**
-     * White balance and the frame-rate cap go out together in one request: each call is a
-     * full set of our Camera2 options, so neither can drop the other.
+     * White balance, the exposure lock and the frame-rate cap go out together in one request:
+     * each call is a full set of our Camera2 options, so none can drop the others.
      */
     private fun applyInterop() {
         val cam = camera ?: return
@@ -410,6 +422,7 @@ class VintageCamera(private val context: Context) {
         runCatching {
             cam.cameraControl.applyCamera2InteropAsync {
                 setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
+                setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, _aeAfLocked.value)
                 if (range != null) setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
             }
         }.onFailure { Log.w(TAG, "Camera2 options not applied", it) }
@@ -451,10 +464,18 @@ class VintageCamera(private val context: Context) {
 
     /**
      * Tap-to-focus. [u], [v] are 0..1 coordinates on the viewfinder, whose width/height is
-     * [viewAspect]; the camera image is centre-cropped into it.
+     * [viewAspect]; the camera image is centre-cropped into it. With [lock] (a long press) focus
+     * and exposure are measured there and then held until the next tap or a new session, like
+     * half-pressing a compact's shutter; otherwise the camera returns to auto after a few seconds
+     * and any lock is released. [onResult] gets, on the main thread, whether focus was found
+     * (not called if a newer request replaced this one).
      */
-    fun focusAt(u: Float, v: Float, viewAspect: Float) {
+    fun focusAt(u: Float, v: Float, viewAspect: Float, lock: Boolean = false, onResult: (Boolean) -> Unit = {}) {
         val cam = camera ?: return
+        if (_aeAfLocked.value) {
+            _aeAfLocked.value = false
+            applyInterop()
+        }
         val useCase: UseCase = preview ?: analysis ?: return
         val rot = cam.cameraInfo.sensorRotationDegrees
         val contentAspect = if (rot % 180 == 90) 3f / 4f else 4f / 3f
@@ -470,10 +491,26 @@ class VintageCamera(private val context: Context) {
             else -> cu to cv
         }
         val point = SurfaceOrientedMeteringPointFactory(1f, 1f, useCase).createPoint(x, y)
-        cam.cameraControl.startFocusAndMetering(
-            FocusMeteringAction.Builder(point).setAutoCancelDuration(4, TimeUnit.SECONDS).build()
-        )
+        val action = FocusMeteringAction.Builder(point).apply {
+            if (lock) disableAutoCancel() else setAutoCancelDuration(4, TimeUnit.SECONDS)
+        }.build()
+        val future = cam.cameraControl.startFocusAndMetering(action)
+        val gen = ++focusGen
+        future.addListener({
+            // A newer request (or a rebind) cancels this one: its outcome no longer matters.
+            if (gen != focusGen || camera !== cam) return@addListener
+            val focused = runCatching { future.get().isFocusSuccessful }.getOrNull() ?: return@addListener
+            if (lock) {
+                // exposure was metered on the point by now: hold it there
+                _aeAfLocked.value = true
+                applyInterop()
+            }
+            onResult(focused)
+        }, mainExecutor)
     }
+
+    /** Counts focus requests, so only the latest one reports back. */
+    private var focusGen = 0
 
     private fun onFrame(image: ImageProxy) {
         // Frames beyond the cap are dropped before any work is done.
@@ -520,10 +557,11 @@ class VintageCamera(private val context: Context) {
             }
 
             val degrees = image.imageInfo.rotationDegrees
-            VintageEngine.process(px, w, h, look, frameNo++, parallel = true, scene = viewScene)
+            val comparing = compare
+            if (!comparing) VintageEngine.process(px, w, h, look, frameNo++, parallel = true, scene = viewScene)
             val dw = VintageEngine.rotate(px, w, h, degrees, isFront, rotated)
             val dh = (w * h) / dw
-            stamp?.let { DateStamp.draw(rotated, dw, dh, it.text(), it.color) }
+            if (!comparing) stamp?.let { DateStamp.draw(rotated, dw, dh, it.text(), it.color) }
 
             val bmp = nextBitmap(dw, dh)
             bmp.setPixels(rotated, 0, dw, 0, 0, dw, dh)

@@ -1,30 +1,25 @@
 package com.vintagecam.app.ui
 
-import android.app.Activity
-import android.app.RecoverableSecurityException
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
-import android.content.IntentSender
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -40,25 +35,26 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -66,28 +62,41 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vintagecam.app.camera.Gallery
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 
 private val ViewerBackdrop = Color(0xFF050707)
 private const val MAX_ZOOM = 6f
 private const val DOUBLE_TAP_ZOOM = 2.5f
+/** Pulled down further than this share of the screen, the viewer closes on release… */
+private const val PULL_CLOSE_SHARE = 0.15f
+/** …or flicked down faster than this (px/s). */
+private const val PULL_CLOSE_SPEED = 1800f
 
 /** Full-size photos recently opened in the viewer, so swiping back doesn't decode again. */
 private object FullImages {
@@ -98,8 +107,11 @@ private object FullImages {
 
 /**
  * The photos taken with the app, full screen, without leaving it. Swipe between them, pinch or
- * double-tap to zoom, tap to hide the controls. A photo still being saved shows its quick
- * preview and can't be shared or deleted yet.
+ * double-tap to zoom, pull down to close, tap to hide the controls. A photo still being saved
+ * shows its quick preview and can't be shared or deleted yet.
+ *
+ * Deleting is immediate on screen but can be undone for a few seconds ([undoPending], [onUndo],
+ * which returns the restored photo's position); the caller does the actual deletion afterwards.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -107,108 +119,154 @@ fun PhotoViewer(
     photos: List<Photo>,
     startIndex: Int,
     onClose: () -> Unit,
-    onDeleted: (Photo) -> Unit,
+    onDelete: (Photo) -> Unit,
+    undoPending: Boolean,
+    onUndo: () -> Int?,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     BackHandler(onBack = onClose)
-    LaunchedEffect(photos.isEmpty()) { if (photos.isEmpty()) onClose() }
+    // the last photo deleted: stay while it can still be undone
+    LaunchedEffect(photos.isEmpty(), undoPending) { if (photos.isEmpty() && !undoPending) onClose() }
 
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, max(0, photos.lastIndex))) { photos.size }
     var chrome by remember { mutableStateOf(true) }
-    var askDelete by remember { mutableStateOf<Photo?>(null) }
-    var awaitingSystem by remember { mutableStateOf<Photo?>(null) }
+    var showInfo by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(note) { if (note != null) { delay(2200); note = null } }
 
-    // Only needed if the system wants the user to confirm (e.g. the app was reinstalled).
-    val systemDelete = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
-        val p = awaitingSystem
-        awaitingSystem = null
-        if (r.resultCode == Activity.RESULT_OK && p != null) onDeleted(p)
-    }
+    // Pull down to close: the photo follows the finger and the backdrop thins out.
+    var pull by remember { mutableFloatStateOf(0f) }
+    var screenH by remember { mutableIntStateOf(1) }
+    fun pullShare() = (pull / screenH).coerceIn(0f, 1f)
 
-    fun delete(p: Photo) {
-        val uri = p.uri ?: return
-        scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { Gallery.delete(context, uri) } }
-            result.onSuccess { onDeleted(p) }.onFailure { e ->
-                val sender: IntentSender? = when {
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
-                        MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
-                    }.getOrNull()
-                    e is RecoverableSecurityException -> e.userAction.actionIntent.intentSender
-                    else -> null
-                }
-                if (sender != null) {
-                    awaitingSystem = p
-                    systemDelete.launch(IntentSenderRequest.Builder(sender).build())
-                } else {
-                    note = "Không xóa được ảnh"
-                }
-            }
+    // After an undo, go to the restored photo once it is back in the list.
+    var scrollTo by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(scrollTo, photos.size) {
+        val i = scrollTo ?: return@LaunchedEffect
+        if (i < photos.size) {
+            pager.scrollToPage(i)
+            scrollTo = null
         }
     }
 
     val current = photos.getOrNull(pager.currentPage)
     val saving = current != null && current.uri == null
+    val info by produceState<Gallery.Info?>(null, current?.uri, showInfo) {
+        val uri = current?.uri
+        value = if (uri == null || !showInfo) null else withContext(Dispatchers.IO) { Gallery.info(context, uri) }
+    }
 
-    Box(Modifier.fillMaxSize().background(ViewerBackdrop)) {
+    Box(Modifier.fillMaxSize().onSizeChanged { screenH = max(1, it.height) }) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = 1f - 0.9f * pullShare() }
+                .background(ViewerBackdrop),
+        )
         HorizontalPager(
             state = pager,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = pull
+                    val s = 1f - 0.15f * pullShare()
+                    scaleX = s
+                    scaleY = s
+                },
             key = { i -> photos.getOrNull(i)?.key ?: i },
         ) { page ->
-            photos.getOrNull(page)?.let { ZoomableImage(it, onTap = { chrome = !chrome }) }
+            photos.getOrNull(page)?.let { photo ->
+                ZoomableImage(
+                    photo,
+                    onTap = { chrome = !chrome },
+                    onPull = { dy -> pull = max(0f, pull + dy) },
+                    onPullEnd = { speed ->
+                        if (pull > screenH * PULL_CLOSE_SHARE || speed > PULL_CLOSE_SPEED) {
+                            onClose()
+                        } else {
+                            scope.launch { animate(pull, 0f, animationSpec = tween(200)) { v, _ -> pull = v } }
+                        }
+                    },
+                )
+            }
+        }
+        if (photos.isEmpty()) {
+            Text("Không còn ảnh", style = UiLabel.copy(color = TextSecondary), modifier = Modifier.align(Alignment.Center))
         }
 
-        Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            // top: close · position · saving state
+        Box(
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .graphicsLayer { alpha = (1f - pullShare() * 4f).coerceIn(0f, 1f) },
+        ) {
+            // top: close · position or saving state · info
             AnimatedVisibility(
                 visible = chrome,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { -it / 2 },
                 exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { -it / 2 },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    GlassIconButton(Icons.Outlined.Close, "Đóng", size = 44.dp, onClick = onClose)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (saving) "Đang lưu…" else "${pager.currentPage + 1} / ${photos.size}",
-                        style = Spec.copy(color = if (saving) AccentBright else TextPrimary),
-                        modifier = Modifier
-                            .glass(RoundedCornerShape(50), GlassTone.DARK)
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                    Spacer(Modifier.weight(1f))
-                    Spacer(Modifier.size(44.dp))
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GlassIconButton(Icons.Outlined.Close, "Đóng", size = 44.dp, onClick = onClose)
+                        Spacer(Modifier.weight(1f))
+                        if (photos.isNotEmpty()) {
+                            Text(
+                                if (saving) "Đang lưu…" else "${pager.currentPage + 1} / ${photos.size}",
+                                style = Spec.copy(color = if (saving) AccentBright else TextPrimary),
+                                modifier = Modifier
+                                    .glass(RoundedCornerShape(50), GlassTone.DARK)
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        GlassIconButton(
+                            Icons.Outlined.Info,
+                            "Thông tin ảnh",
+                            size = 44.dp,
+                            active = showInfo,
+                            enabled = current?.uri != null,
+                        ) { showInfo = !showInfo }
+                    }
+                    AnimatedVisibility(
+                        visible = showInfo && current?.uri != null,
+                        enter = fadeIn(uiTween()) + expandVertically(uiTween()),
+                        exit = fadeOut(uiTween()) + shrinkVertically(uiTween()),
+                    ) {
+                        InfoCard(info, Modifier.padding(top = 10.dp))
+                    }
                 }
             }
 
-            // bottom: share · open in the gallery app · delete
-            AnimatedVisibility(
-                visible = chrome,
-                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
-                exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 2 },
-                modifier = Modifier.align(Alignment.BottomCenter),
+            // bottom: undo · share · open in the gallery app · delete
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(bottom = 18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                AnimatedVisibility(
+                    visible = undoPending,
+                    enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { it / 2 },
+                    exit = fadeOut(uiTween()),
+                ) {
+                    UndoBar { onUndo()?.let { scrollTo = it } }
+                }
+                AnimatedVisibility(
+                    visible = chrome,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+                    exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 2 },
                 ) {
                     GlassGroup {
-                        GroupIconButton(Icons.Outlined.Share, "Chia sẻ", size = 52.dp, enabled = !saving) {
+                        GroupIconButton(Icons.Outlined.Share, "Chia sẻ", size = 52.dp, enabled = current?.uri != null) {
                             current?.uri?.let { shareImage(context, it) { msg -> note = msg } }
                         }
-                        GroupIconButton(Icons.Outlined.PhotoLibrary, "Mở trong Thư viện ảnh", size = 52.dp, enabled = !saving) {
+                        GroupIconButton(Icons.Outlined.PhotoLibrary, "Mở trong Thư viện ảnh", size = 52.dp, enabled = current?.uri != null) {
                             current?.uri?.let { openInGallery(context, it) { msg -> note = msg } }
                         }
-                        GroupIconButton(Icons.Outlined.Delete, "Xóa", size = 52.dp, enabled = !saving, tint = Danger) {
-                            askDelete = current
+                        GroupIconButton(Icons.Outlined.Delete, "Xóa", size = 52.dp, enabled = current?.uri != null, tint = Danger) {
+                            current?.let { if (it.uri != null) onDelete(it) }
                         }
                     }
                 }
@@ -226,24 +284,74 @@ fun PhotoViewer(
             }
         }
     }
+}
 
-    askDelete?.let { p ->
-        AlertDialog(
-            onDismissRequest = { askDelete = null },
-            containerColor = Panel,
-            title = { Text("Xóa ảnh này?") },
-            text = { Text("Ảnh sẽ bị xóa khỏi máy, kể cả trong Thư viện ảnh. Không thể hoàn tác.") },
-            confirmButton = {
-                TextButton(onClick = { askDelete = null; delete(p) }) { Text("Xóa", color = Danger) }
-            },
-            dismissButton = { TextButton(onClick = { askDelete = null }) { Text("Hủy", color = Silver) } },
+/** "Photo deleted · Undo", for the few seconds the deletion can still be taken back. */
+@Composable
+private fun UndoBar(onUndo: () -> Unit) {
+    Row(
+        Modifier
+            .glass(RoundedCornerShape(50), GlassTone.DARK)
+            .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Đã xóa ảnh", style = UiLabel)
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "Hoàn tác",
+            style = UiLabel.copy(color = Accent, fontWeight = FontWeight.Bold),
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .clickable(onClick = onUndo)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
         )
     }
 }
 
-/** One photo that fits the screen, with pinch and double-tap zoom. */
+/** The look, time, size and place of the photo on screen. */
 @Composable
-private fun ZoomableImage(photo: Photo, onTap: () -> Unit) {
+private fun InfoCard(info: Gallery.Info?, modifier: Modifier) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .glass(RoundedCornerShape(22.dp), GlassTone.DARK)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (info == null) {
+            Text("Đang đọc…", style = UiCaption)
+            return@Column
+        }
+        Text(
+            info.look ?: "Không rõ tông màu",
+            style = UiLabel.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = if (info.look != null) Accent else TextSecondary),
+        )
+        if (info.imported) Text("Ảnh có sẵn, đã áp màu lại", style = UiCaption)
+        info.taken?.let { Text(TakenFormat.get()!!.format(Date(it)), style = UiLabel) }
+        val size = buildList {
+            if (info.width > 0 && info.height > 0) add("${info.width} × ${info.height}")
+            if (info.bytes > 0) add(String.format(Locale.US, "%.1f MB", info.bytes / 1_000_000.0))
+        }
+        if (size.isNotEmpty()) Text(size.joinToString(" · "), style = Spec.copy(color = TextPrimary))
+        info.folder?.let { Text(it.trimEnd('/'), style = UiCaption) }
+    }
+}
+
+private val TakenFormat = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue() = SimpleDateFormat("HH:mm · dd/MM/yyyy", Locale.US)
+}
+
+/**
+ * One photo that fits the screen, with pinch and double-tap zoom. At 1× a mostly downward
+ * one-finger drag is a pull to close: [onPull] gets each step (px), [onPullEnd] the downward speed.
+ */
+@Composable
+private fun ZoomableImage(
+    photo: Photo,
+    onTap: () -> Unit,
+    onPull: (Float) -> Unit,
+    onPullEnd: (Float) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var failed by remember(photo.key) { mutableStateOf(false) }
@@ -277,14 +385,20 @@ private fun ZoomableImage(photo: Photo, onTap: () -> Unit) {
         Modifier
             .fillMaxSize()
             .onSizeChanged { box = it }
-            // Pinch (or pan while zoomed) is ours; a one-finger swipe at 1× goes to the pager.
+            // Pinch (or pan while zoomed) and the pull to close are ours; a sideways swipe at 1×
+            // goes to the pager.
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val slop = viewConfiguration.touchSlop
+                    var decided = false
+                    var pulling = false
+                    val tracker = VelocityTracker()
                     do {
                         val event = awaitPointerEvent()
                         val fingers = event.changes.count { it.pressed }
-                        if (fingers > 1 || scale > 1.01f) {
+                        if (!pulling && (fingers > 1 || scale > 1.01f)) {
+                            decided = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
                             val newScale = (scale * zoom).coerceIn(1f, MAX_ZOOM)
@@ -298,8 +412,23 @@ private fun ZoomableImage(photo: Photo, onTap: () -> Unit) {
                             scale = newScale
                             offset = clamp(o, newScale)
                             event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (!decided || pulling) {
+                            val c = event.changes.firstOrNull { it.id == down.id } ?: continue
+                            if (!decided) {
+                                val d = c.position - down.position
+                                if (d.getDistance() > slop) {
+                                    decided = true
+                                    pulling = !c.isConsumed && d.y > 0f && abs(d.y) > abs(d.x) * 1.2f
+                                }
+                            }
+                            if (pulling && c.pressed) {
+                                tracker.addPosition(c.uptimeMillis, c.position)
+                                onPull(c.positionChange().y)
+                                c.consume()
+                            }
                         }
                     } while (event.changes.any { it.pressed })
+                    if (pulling) onPullEnd(tracker.calculateVelocity().y)
                     if (scale < 1.03f) {
                         scale = 1f
                         offset = Offset.Zero

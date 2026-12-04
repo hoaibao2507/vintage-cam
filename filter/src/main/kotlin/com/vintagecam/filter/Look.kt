@@ -74,8 +74,25 @@ data class Look(
     fun chromaAmount(longSide: Int): Float =
         if (grain) preset.chromaNoise * cellScale(chromaCell(longSide)) * intensity else 0f
 
+    /**
+     * The same picture without the look, for a before/after comparison: no colour (intensity 0),
+     * no grain, vignette, glow, lens effects or scene step, and softness set to the neutral point
+     * where the unsharp mask does nothing.
+     */
+    fun original(): Look = copy(
+        intensity = 0f,
+        grain = false,
+        vignette = false,
+        glow = false,
+        smart = false,
+        softness = NEUTRAL_SOFTNESS - preset.softness + DEFAULT_SOFTNESS,
+    )
+
     companion object {
         const val DEFAULT_SOFTNESS = 0.55f
+
+        /** Effective softness at which [softK] is zero: neither sharpened nor softened. */
+        const val NEUTRAL_SOFTNESS = 0.8f / 1.8f
 
         /** Micro-contrast mask radius, as a fraction of the long side (about 9 px on a 5 MP photo). */
         const val MICRO_RADIUS = 0.0035f

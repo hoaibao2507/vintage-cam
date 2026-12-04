@@ -233,7 +233,7 @@ fun SettingsSheet(
 
                 Header("LUT .cube")
                 GlassCard {
-                    Hint("LUT 3D từ Lightroom, Photoshop, Resolve… Nhấn giữ tông LUT ở màn hình chính để xóa.", top = 0)
+                    Hint("LUT 3D từ Lightroom, Photoshop, Resolve… Chạm vào tên LUT bên dưới để xóa.", top = 0)
                     Spacer(Modifier.height(10.dp))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassChip("Nhập file .cube", icon = Icons.Rounded.Add, onClick = onImportLut)

@@ -35,7 +35,9 @@ import com.vintagecam.app.ui.PermissionScreen
 import com.vintagecam.app.ui.Silver
 import com.vintagecam.app.ui.Surface as UiSurface
 import com.vintagecam.filter.Presets
+import com.vintagecam.app.ui.DeviceTurn
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
 
@@ -45,6 +47,12 @@ class MainActivity : ComponentActivity() {
 
     /** Volume keys act as a shutter button, like a real camera. */
     private val shutterKeys = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    /**
+     * How far the phone is turned clockwise from upright, in steps of 90°. The screen stays in
+     * portrait; the controls turn their icons by this much so they read upright, like a camera.
+     */
+    private val deviceTurn = MutableStateFlow(0)
 
     private val orientationListener by lazy {
         object : OrientationEventListener(this) {
@@ -57,6 +65,7 @@ class MainActivity : ComponentActivity() {
                     else -> Surface.ROTATION_0
                 }
                 camera.setTargetRotation(rotation)
+                deviceTurn.value = DeviceTurn.next(deviceTurn.value, orientation)
             }
         }
     }
@@ -95,7 +104,7 @@ class MainActivity : ComponentActivity() {
             if (!granted) launcher.launch(Manifest.permission.CAMERA)
         }
         if (granted) {
-            CameraScreen(camera, settings, luts, shutterKeys)
+            CameraScreen(camera, settings, luts, shutterKeys, deviceTurn)
         } else {
             PermissionScreen(
                 showSettings = asked,

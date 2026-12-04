@@ -363,7 +363,7 @@ fun GlassIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(size * 0.45f).rotate(iconRotation))
+        Icon(icon, contentDescription, tint = tint, modifier = Modifier.size(size * 0.45f).turnWithDevice().rotate(iconRotation))
         if (badge != null) {
             Text(
                 badge,
@@ -397,6 +397,8 @@ fun GroupIconButton(
             .size(size)
             .scale(pressScale(interaction, 0.86f))
             .graphicsLayer { alpha = if (enabled) 1f else 0.35f }
+            // round, so the whole button (badge included) can turn with the phone
+            .turnWithDevice()
             .clip(CircleShape)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -459,13 +461,16 @@ fun TuneTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, contentDescription, tint = fg, modifier = Modifier.size(20.dp))
-        Text(
-            caption,
-            style = Spec.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = if (active || open) fg else TextSecondary),
-            maxLines = 1,
-            modifier = Modifier.padding(top = 4.dp),
-        )
+        // the tile keeps its light from the top; only what is on it turns with the phone
+        Column(Modifier.turnWithDevice(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription, tint = fg, modifier = Modifier.size(20.dp))
+            Text(
+                caption,
+                style = Spec.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium, color = if (active || open) fg else TextSecondary),
+                maxLines = 1,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
     }
 }
 

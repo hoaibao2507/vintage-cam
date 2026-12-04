@@ -9,6 +9,7 @@ import android.provider.BaseColumns
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
+import androidx.exifinterface.media.ExifInterface
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -65,6 +66,53 @@ object Gallery {
             val s = maxSide.toFloat() / max(w, h)
             if (s < 1f) decoder.setTargetSize(max(1, (w * s).roundToInt()), max(1, (h * s).roundToInt()))
         }
+
+    /** What the viewer's info panel shows about one photo. */
+    data class Info(
+        /** The look it was made with, from its EXIF ImageDescription (null for older photos). */
+        val look: String?,
+        /** When it was taken, epoch milliseconds. */
+        val taken: Long?,
+        val width: Int,
+        val height: Int,
+        val bytes: Long,
+        /** MediaStore relative path, e.g. "DCIM/Camera/". */
+        val folder: String?,
+        /** Re-coloured from a photo in the gallery rather than shot. */
+        val imported: Boolean,
+    )
+
+    /** Reads [Info] for [uri]; null if the photo can't be read. */
+    fun info(context: Context, uri: Uri): Info? = runCatching {
+        val cols = arrayOf(
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.WIDTH,
+            MediaStore.MediaColumns.HEIGHT,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+        )
+        val row = context.contentResolver.query(uri, cols, null, null, null)?.use { c ->
+            if (!c.moveToFirst()) return@use null
+            fun long(i: Int) = if (c.isNull(i)) null else c.getLong(i)
+            arrayOf<Any?>(c.getString(0), long(1), long(2), long(3), long(4), c.getString(5))
+        } ?: return@runCatching null
+        val description = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                ExifInterface(input).getAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }.getOrNull()
+        val name = row[0] as String?
+        Info(
+            look = description,
+            taken = row[4] as Long?,
+            width = (row[2] as Long?)?.toInt() ?: 0,
+            height = (row[3] as Long?)?.toInt() ?: 0,
+            bytes = row[1] as Long? ?: 0L,
+            folder = row[5] as String?,
+            imported = name?.startsWith(PhotoDeveloper.IMPORT_PREFIX) == true,
+        )
+    }.onFailure { Log.w(TAG, "info failed", it) }.getOrNull()
 
     /** Deletes one of our photos; throws SecurityException if the system must ask the user. */
     fun delete(context: Context, uri: Uri): Int = context.contentResolver.delete(uri, null, null)

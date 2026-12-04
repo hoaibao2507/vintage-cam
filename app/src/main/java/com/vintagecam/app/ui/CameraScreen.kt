@@ -1,11 +1,19 @@
 package com.vintagecam.app.ui
 
 import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.IntentSender
 import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
 import android.media.MediaActionSound
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -33,10 +41,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,7 +52,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -93,6 +96,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -113,14 +117,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -131,7 +135,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vintagecam.app.camera.Gallery
 import com.vintagecam.app.camera.GlViewfinder
 import com.vintagecam.app.camera.LutStore
-import com.vintagecam.app.camera.PhotoDeveloper
 import com.vintagecam.app.camera.PowerGuard
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
@@ -146,6 +149,7 @@ import com.vintagecam.filter.Presets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -156,7 +160,14 @@ private val ViewfinderCorner = 24.dp
 private enum class Drawer { NONE, EV, INTENSITY }
 
 @Composable
-fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutterKeys: Flow<Unit>) {
+fun CameraScreen(
+    cam: VintageCamera,
+    store: SettingsStore,
+    luts: LutStore,
+    shutterKeys: Flow<Unit>,
+    /** The phone's turn from upright (0/90/180/270), for the icons. */
+    deviceTurn: StateFlow<Int>,
+) {
     val context = LocalContext.current
     val activity = context as? Activity
     val owner = LocalLifecycleOwner.current
@@ -185,7 +196,18 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     var message by remember { mutableStateOf<String?>(null) }
     var hint by remember { mutableStateOf<String?>(null) }
     var hintGen by remember { mutableIntStateOf(0) }
-    var importing by remember { mutableStateOf<String?>(null) }
+    /** Photos picked for re-colouring: the import screen is open while this is set. */
+    var importUris by remember { mutableStateOf<List<Uri>?>(null) }
+    /** Holding the look's name: the viewfinder shows the picture without the look. */
+    var comparing by remember { mutableStateOf(false) }
+    var focus by remember { mutableStateOf<FocusMark?>(null) }
+    /** Bumped by every touch on the focus mark (exposure drags), to keep it up a while longer. */
+    var focusTouch by remember { mutableIntStateOf(0) }
+    /** Exposure while dragging on the picture, unrounded (the setting snaps to ⅓ EV). */
+    var evDrag by remember { mutableFloatStateOf(0f) }
+    var vfSize by remember { mutableStateOf(IntSize(1, 1)) }
+    /** A photo deleted in the viewer but not yet from the phone: it can still be undone. */
+    var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
     var countdown by remember { mutableIntStateOf(0) }
     var screenFlash by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf(Drawer.NONE) }
@@ -195,6 +217,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     var flipTurns by remember { mutableIntStateOf(0) }
     val blink = remember { Animatable(0f) }
     val front = lens == CameraSelector.LENS_FACING_FRONT
+    val aeAfLocked by cam.aeAfLocked.collectAsStateWithLifecycle()
+    val turn by deviceTurn.collectAsStateWithLifecycle()
+    val iconTurn = rememberIconTurn(turn)
 
     fun showHint(text: String) {
         hint = text
@@ -203,7 +228,76 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
 
     suspend fun refreshPhotos() {
         val stored = withContext(Dispatchers.IO) { Gallery.recent(context) }
-        photos = mergePhotos(photos, stored)
+        // a photo waiting to be deleted is still in the gallery: keep it out of the list
+        val hidden = pendingDelete?.photo?.uri
+        photos = mergePhotos(photos, if (hidden == null) stored else stored.filterNot { it == hidden })
+    }
+
+    // ── deleting with undo ──
+    /** Only needed if the system wants the user to confirm (e.g. the app was reinstalled). */
+    var awaitingSystem by remember { mutableStateOf<PendingDelete?>(null) }
+    val systemDelete = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val p = awaitingSystem
+        awaitingSystem = null
+        // declined: the photo is still there, so it comes back
+        if (r.resultCode != Activity.RESULT_OK && p != null) photos = restored(photos, p)
+    }
+
+    fun commitDelete(p: PendingDelete) {
+        val uri = p.photo.uri ?: return
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { Gallery.delete(context, uri) } }
+            result.onFailure { e ->
+                val sender: IntentSender? = when {
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
+                        MediaStore.createDeleteRequest(context.contentResolver, listOf(uri)).intentSender
+                    }.getOrNull()
+                    e is RecoverableSecurityException -> e.userAction.actionIntent.intentSender
+                    else -> null
+                }
+                if (sender != null) {
+                    awaitingSystem = p
+                    systemDelete.launch(IntentSenderRequest.Builder(sender).build())
+                } else {
+                    photos = restored(photos, p)
+                    message = "Không xóa được ảnh"
+                }
+            }
+        }
+    }
+
+    /** Deletes whatever is waiting now, without the undo window (the viewer closed, the app left). */
+    fun flushDelete() {
+        pendingDelete?.let {
+            pendingDelete = null
+            commitDelete(it)
+        }
+    }
+
+    fun deleteWithUndo(photo: Photo) {
+        flushDelete()
+        val index = photos.indexOfFirst { it.key == photo.key }
+        if (index < 0) return
+        photos = photos.filterNot { it.key == photo.key }
+        pendingDelete = PendingDelete(photo, index)
+    }
+
+    fun undoDelete(): Int? {
+        val p = pendingDelete ?: return null
+        pendingDelete = null
+        photos = restored(photos, p)
+        return p.index.coerceIn(0, photos.lastIndex)
+    }
+
+    LaunchedEffect(pendingDelete) {
+        val p = pendingDelete ?: return@LaunchedEffect
+        delay(UNDO_MS)
+        if (pendingDelete === p) flushDelete()
+    }
+
+    fun closeViewer() {
+        viewerOpen = false
+        flushDelete()
     }
 
     fun openViewer(index: Int) {
@@ -251,8 +345,9 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     // The viewer covers the viewfinder: after a moment, let the camera sleep. A quick look
     // keeps it running so closing the viewer doesn't flash black.
     var cameraAsleep by remember { mutableStateOf(false) }
-    LaunchedEffect(viewerOpen) {
-        if (viewerOpen) {
+    val covered = viewerOpen || importUris != null
+    LaunchedEffect(covered) {
+        if (covered) {
             delay(1500)
             cameraAsleep = true
         } else {
@@ -264,6 +359,31 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(Unit) { refreshPhotos() }
     LaunchedEffect(Unit) { AppUpdater.check(context, manual = false) }
     LaunchedEffect(look) { cam.look = look }
+    LaunchedEffect(comparing) { cam.compare = comparing }
+    // a new session (other lens, woken up, rebound) starts with no focus mark
+    LaunchedEffect(lens, cameraAsleep, bindGen) { focus = null }
+    // The focus mark stays a moment after the last touch; a locked one stays until released.
+    LaunchedEffect(focus?.id, focusTouch, aeAfLocked) {
+        val f = focus ?: return@LaunchedEffect
+        if (f.lock && aeAfLocked) return@LaunchedEffect
+        delay(if (f.lock) 6000 else 2500)
+        if (focus?.id == f.id) focus = null
+    }
+    // About how many more photos fit, for the status strip (rechecked after each saved photo).
+    // The last count stays up while photos are saving, so it doesn't blink with every shot.
+    var shotsLeft by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(s.resolution, s.ratio, s.jpeg, pendingSaves == 0) {
+        if (pendingSaves > 0) return@LaunchedEffect
+        val resolution = s.resolution
+        val ratio = s.ratio
+        val jpeg = s.jpeg
+        shotsLeft = withContext(Dispatchers.IO) {
+            runCatching {
+                val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+                ShotEstimate.shotsLeft(free, resolution.longSide, ratio, jpeg)
+            }.getOrNull()
+        } ?: shotsLeft
+    }
     LaunchedEffect(stamp) { cam.stamp = stamp }
     LaunchedEffect(s.resolution, s.ratio, s.jpeg, s.saveTo) {
         cam.output = VintageCamera.Output(s.resolution.longSide, s.ratio, s.jpeg.value, s.saveTo.relativePath)
@@ -299,6 +419,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     scope.launch { AppUpdater.onResume(context) }
                 }
                 Lifecycle.Event.ON_PAUSE -> glView?.onPause()
+                // leaving the app ends the undo window
+                Lifecycle.Event.ON_STOP -> flushDelete()
                 else -> Unit
             }
         }
@@ -312,6 +434,8 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     val shoot: () -> Unit = shoot@{
         if (busy) return@shoot
         busy = true
+        // the postview is taken from the viewfinder: it must show the look
+        comparing = false
         drawer = Drawer.NONE
         tuneOpen = false
         val cfg = s
@@ -382,35 +506,19 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(Unit) {
         shutterKeys.collect {
             // In the viewer the camera may be asleep: a press first brings the viewfinder back.
-            if (viewerOpen) viewerOpen = false else shoot()
+            when {
+                importUris != null -> Unit
+                viewerOpen -> closeViewer()
+                else -> shoot()
+            }
         }
     }
 
     val pickPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(20)) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
-        val lookNow = look
-        val stampNow = stamp
-        val longSide = s.resolution.longSide
-        val quality = s.jpeg.value
-        val saveTo = s.saveTo
-        scope.launch {
-            var failed = 0
-            uris.forEachIndexed { i, uri ->
-                importing = "Đang xử lý ${i + 1}/${uris.size}"
-                try {
-                    val shot = withContext(Dispatchers.Default) {
-                        PhotoDeveloper.importPhoto(
-                            context, uri, lookNow, stampNow, longSide, quality, saveTo.relativePath, cam.subjects,
-                        )
-                    }
-                    photos = trimPreviews(listOf(Photo(++shotKeys[0], shot.uri, shot.thumbnail.asImageBitmap())) + photos)
-                } catch (t: Throwable) {
-                    failed++
-                }
-            }
-            importing = null
-            message = if (failed == 0) "Đã lưu ${uris.size} ảnh vào ${saveTo.label.lowercase()}"
-            else "Xong, lỗi $failed/${uris.size} ảnh"
+        if (uris.isNotEmpty()) {
+            drawer = Drawer.NONE
+            tuneOpen = false
+            importUris = uris
         }
     }
     val pickLut = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -439,7 +547,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
         if (!tuneOpen) drawer = Drawer.NONE
     }
 
-    CompositionLocalProvider(LocalFrost provides frost) {
+    CompositionLocalProvider(LocalFrost provides frost, LocalIconTurn provides iconTurn) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -520,7 +628,39 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         Modifier
                             .aspectRatio(s.ratio.portrait)
                             .clip(RoundedCornerShape(ViewfinderCorner))
-                            .viewfinderGestures(cam)
+                            .onSizeChanged { vfSize = it }
+                            .viewfinderGestures(
+                                onTap = { o ->
+                                    evDrag = store.state.value.ev
+                                    val id = System.nanoTime()
+                                    focus = FocusMark(o, id, lock = false)
+                                    cam.focusAt(o.x / vfSize.width, o.y / vfSize.height, vfSize.width.toFloat() / vfSize.height) { ok ->
+                                        focus = focus?.takeIf { it.id == id }?.copy(state = if (ok) FocusMark.State.FOUND else FocusMark.State.MISSED)
+                                    }
+                                },
+                                onLongPress = { o ->
+                                    haptic(true)
+                                    evDrag = store.state.value.ev
+                                    val id = System.nanoTime()
+                                    focus = FocusMark(o, id, lock = true)
+                                    cam.focusAt(o.x / vfSize.width, o.y / vfSize.height, vfSize.width.toFloat() / vfSize.height, lock = true) { ok ->
+                                        focus = focus?.takeIf { it.id == id }?.copy(state = if (ok) FocusMark.State.FOUND else FocusMark.State.MISSED)
+                                    }
+                                },
+                                canDragExposure = { focus != null },
+                                onExposureDrag = { share ->
+                                    evDrag += share * EV_PER_HEIGHT
+                                    val next = ((evDrag * 3).roundToInt() / 3f).coerceIn(-2f, 2f)
+                                    evDrag = evDrag.coerceIn(-2f, 2f)
+                                    if (abs(next - store.state.value.ev) > 0.01f) {
+                                        haptic(false)
+                                        store.update { it.copy(ev = next) }
+                                    }
+                                    focusTouch++
+                                },
+                                onExposureDragEnd = { evDrag = store.state.value.ev },
+                                onZoom = { z -> cam.setZoom(cam.zoom.value.ratio * z) },
+                            )
                             .onGloballyPositioned { glOrigin = it.positionInRoot() },
                     ) {
                         if (smooth) {
@@ -539,6 +679,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                                 modifier = Modifier.fillMaxSize(),
                                 update = { v ->
                                     v.look = look
+                                    v.compare = comparing
                                     v.mirror = front
                                     v.stamp = stamp?.let { GlViewfinder.Stamp(it.text(), it.color) }
                                     v.setFrostRects(frost.toArray(glOrigin))
@@ -549,7 +690,29 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             LcdPreview(cam)
                         }
                         if (s.grid) GridOverlay()
-                        FocusIndicator()
+                        focus?.let { FocusMarker(it, locked = it.lock && aeAfLocked, ev = s.ev, viewWidth = vfSize.width) }
+
+                        // the camera's info line, as on a compact's screen (out of the way of the tune panel)
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !tuneOpen && !comparing,
+                            enter = fadeIn(uiTween()),
+                            exit = fadeOut(uiTween()),
+                            modifier = Modifier.align(Alignment.TopCenter),
+                        ) {
+                            LcdStatusStrip(s, locked = aeAfLocked, shotsLeft = shotsLeft)
+                        }
+                        if (comparing) {
+                            Text(
+                                "ẢNH GỐC · KHÔNG CÓ TÔNG",
+                                style = UiLabel.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                                    .frosted("compare")
+                                    .glass(RoundedCornerShape(50), GlassTone.DARK)
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            )
+                        }
 
                         // hairline that separates the picture from the canvas
                         Box(Modifier.fillMaxSize().border(1.dp, BorderSubtle, RoundedCornerShape(ViewfinderCorner)))
@@ -562,7 +725,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                             visible = hint != null,
                             enter = fadeIn(uiTween()) + slideInVertically(uiTween()) { -it / 2 },
                             exit = fadeOut(uiTween()),
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 14.dp),
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 42.dp),
                         ) {
                             Text(
                                 hint ?: "",
@@ -575,10 +738,10 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                         }
 
                         if (countdown > 0) {
-                            Text("$countdown", style = LcdBig, modifier = Modifier.align(Alignment.Center))
+                            Text("$countdown", style = LcdBig, modifier = Modifier.align(Alignment.Center).turnWithDevice())
                         }
-                        PresetNameFlash(preset.name, Modifier.align(Alignment.Center))
-                        (importing ?: message)?.let {
+                        PresetNameFlash(preset.name, Modifier.align(Alignment.Center).turnWithDevice())
+                        message?.let {
                             Text(
                                 it,
                                 style = UiLabel,
@@ -649,7 +812,10 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                                 drawer = Drawer.INTENSITY
                             }
                         },
-                        onLongPress = { p -> if (p.isUserLut) lutToDelete = p },
+                        onHold = { on ->
+                            if (on) haptic(false)
+                            comparing = on
+                        },
                     )
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 26.dp).padding(top = 2.dp),
@@ -657,7 +823,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
                     ) {
                         Thumbnail(photos.firstOrNull(), saving = pendingSaves > 0) { openViewer(0) }
                         Spacer(Modifier.weight(1f))
-                        ShutterButton(enabled = !busy && importing == null, countdown = countdown, onClick = shoot)
+                        ShutterButton(enabled = !busy, countdown = countdown, onClick = shoot)
                         Spacer(Modifier.weight(1f))
                         FlipCameraButton(flipTurns) {
                             haptic(false)
@@ -675,15 +841,35 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             // The photos, viewed in the app; it grows out of the thumbnail in the bottom-left corner.
             // (fully qualified, like above: keeps the call unscoped)
             androidx.compose.animation.AnimatedVisibility(
-                visible = viewerOpen && photos.isNotEmpty(),
+                visible = viewerOpen && (photos.isNotEmpty() || pendingDelete != null),
                 enter = fadeIn(tween(200)) + scaleIn(tween(260), initialScale = 0.88f, transformOrigin = ThumbOrigin),
                 exit = fadeOut(tween(180)) + scaleOut(tween(220), targetScale = 0.92f, transformOrigin = ThumbOrigin),
             ) {
                 PhotoViewer(
                     photos = photos,
                     startIndex = viewerStart,
-                    onClose = { viewerOpen = false },
-                    onDeleted = { p -> photos = photos.filterNot { it.key == p.key } },
+                    onClose = ::closeViewer,
+                    onDelete = ::deleteWithUndo,
+                    undoPending = pendingDelete != null,
+                    onUndo = ::undoDelete,
+                )
+            }
+
+            importUris?.let { uris ->
+                ImportFlow(
+                    uris = uris,
+                    presets = allPresets,
+                    startPreset = preset,
+                    settings = s,
+                    stamp = stamp,
+                    subjects = cam.subjects,
+                    onSaved = { shot ->
+                        photos = trimPreviews(listOf(Photo(++shotKeys[0], shot.uri, shot.thumbnail.asImageBitmap())) + photos)
+                    },
+                    onFinish = { msg ->
+                        importUris = null
+                        if (msg != null) message = msg
+                    },
                 )
             }
         }
@@ -829,25 +1015,17 @@ private fun TunePanel(
     }
 }
 
-/** Tap to focus + pinch to zoom. Focus position is published for [FocusIndicator]. */
-private fun Modifier.viewfinderGestures(cam: VintageCamera): Modifier = this
-    .pointerInput(cam) {
-        detectTapGestures { o ->
-            FocusState.point.value = o
-            FocusState.stamp.value = System.nanoTime()
-            cam.focusAt(o.x / size.width, o.y / size.height, size.width.toFloat() / size.height)
-        }
-    }
-    .pointerInput(cam) {
-        detectTransformGestures { _, _, zoomChange, _ ->
-            if (zoomChange != 1f) cam.setZoom(cam.zoom.value.ratio * zoomChange)
-        }
-    }
+/** A photo taken off the film strip, and where it was, while its deletion can be undone. */
+private data class PendingDelete(val photo: Photo, val index: Int)
 
-private object FocusState {
-    val point = mutableStateOf<Offset?>(null)
-    val stamp = mutableStateOf(0L)
+/** [p]'s photo back in its place. */
+private fun restored(photos: List<Photo>, p: PendingDelete): List<Photo> {
+    if (photos.any { it.key == p.photo.key }) return photos
+    return photos.toMutableList().apply { add(p.index.coerceIn(0, size), p.photo) }
 }
+
+/** How long a deletion can be undone. */
+private const val UNDO_MS = 4000L
 
 /** LCD frames update ~25×/s; reading them here keeps recomposition local to this node. */
 @Composable
@@ -861,16 +1039,6 @@ private fun LcdPreview(cam: VintageCamera) {
             contentScale = ContentScale.Crop,
         )
     } ?: Box(Modifier.fillMaxSize().background(Color.Black))
-}
-
-@Composable
-private fun FocusIndicator() {
-    val point by FocusState.point
-    val stamp by FocusState.stamp
-    LaunchedEffect(stamp) {
-        if (point != null) { delay(1200); FocusState.point.value = null }
-    }
-    point?.let { FocusBox(it, stamp) }
 }
 
 /** Shows the look's name large for a moment after it changes. */
@@ -936,7 +1104,7 @@ private fun ZoomCapsule(cam: VintageCamera, haptic: (Boolean) -> Unit, modifier:
                     if (selected && abs(zoom.ratio - z) > 0.05f) String.format(Locale.US, "%.1f×", zoom.ratio)
                     else if (selected) "${z.toInt()}×" else "${z.toInt()}",
                     style = Spec.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold, color = fg),
-                    modifier = Modifier.padding(horizontal = 10.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp).turnWithDevice(),
                 )
             }
         }
@@ -1098,7 +1266,7 @@ private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
                 Image(
                     bitmap = img,
                     contentDescription = "Xem ảnh vừa chụp",
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().turnWithDevice(),
                     contentScale = ContentScale.Crop,
                 )
                 Box(Modifier.fillMaxSize().border(1.5.dp, Color.White.copy(alpha = 0.40f), shape))
@@ -1130,29 +1298,6 @@ private fun SavingRing(modifier: Modifier) {
             style = Stroke(w, cap = StrokeCap.Round),
             topLeft = Offset(w / 2f, w / 2f),
             size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
-        )
-    }
-}
-
-@Composable
-private fun FocusBox(at: Offset, key: Long) {
-    val half = 36.dp
-    val grow = remember(key) { Animatable(1.3f) }
-    LaunchedEffect(key) { grow.animateTo(1f, tween(220)) }
-    Canvas(
-        Modifier
-            .offset { IntOffset((at.x - half.toPx()).roundToInt(), (at.y - half.toPx()).roundToInt()) }
-            .size(half * 2)
-            .graphicsLayer { scaleX = grow.value; scaleY = grow.value },
-    ) {
-        // a thin amber rounded square, like the focus frame of a compact
-        val inset = 1.dp.toPx()
-        drawRoundRect(
-            color = Accent,
-            topLeft = Offset(inset, inset),
-            size = androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()),
-            style = Stroke(1.4.dp.toPx()),
         )
     }
 }

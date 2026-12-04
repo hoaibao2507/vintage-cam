@@ -6,6 +6,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +28,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -50,8 +52,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vintagecam.filter.Preset
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+
+/** How long the chosen look must be held before the picture without it shows. */
+private const val HOLD_MS = 260L
 
 /** Width each look occupies on the dial. */
 private val PageWidth = 108.dp
@@ -71,7 +77,8 @@ private val EdgeFade = Brush.horizontalGradient(
  * middle in full white with its three colour dots (skin, sky, foliage) under it; its neighbours
  * shrink and fade away to both sides. Swiping picks the look under the centre straight away (with
  * a detent tick); tapping a neighbour brings it to the middle; tapping the middle one calls
- * [onTapSelected]; a long press calls [onLongPress].
+ * [onTapSelected]; holding the middle one calls [onHold] with true, and with false on release
+ * (the viewfinder shows the picture without the look meanwhile).
  */
 @Composable
 fun PresetCarousel(
@@ -79,13 +86,13 @@ fun PresetCarousel(
     selectedId: String,
     onSelect: (Preset) -> Unit,
     onTapSelected: () -> Unit,
-    onLongPress: (Preset) -> Unit,
+    onHold: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (presets.isEmpty()) return
     // A different list (a LUT added or removed) starts a fresh dial centred on the selection.
     key(presets) {
-        Dial(presets, selectedId, onSelect, onTapSelected, onLongPress, modifier)
+        Dial(presets, selectedId, onSelect, onTapSelected, onHold, modifier)
     }
 }
 
@@ -96,7 +103,7 @@ private fun Dial(
     selectedId: String,
     onSelect: (Preset) -> Unit,
     onTapSelected: () -> Unit,
-    onLongPress: (Preset) -> Unit,
+    onHold: (Boolean) -> Unit,
     modifier: Modifier,
 ) {
     val n = presets.size
@@ -158,7 +165,7 @@ private fun Dial(
                     if (centred) onTapSelected()
                     else scope.launch { pager.animateScrollToPage(page) }
                 },
-                onLongClick = { onLongPress(p) },
+                onHold = onHold,
             )
         }
     }
@@ -171,7 +178,7 @@ private fun DialName(
     page: Int,
     pager: PagerState,
     onClick: (centred: Boolean) -> Unit,
-    onLongClick: () -> Unit,
+    onHold: (Boolean) -> Unit,
 ) {
     /** Signed distance from the centre in pages: negative = left of it. Read in the draw phase. */
     fun distance(): Float = (page - pager.currentPage) - pager.currentPageOffsetFraction
@@ -181,6 +188,24 @@ private fun DialName(
     val swatch = remember(preset) { PresetSwatch.of(preset) }
     val interaction = remember { MutableInteractionSource() }
 
+    // Holding the chosen look shows the picture without it, for as long as the finger stays.
+    val pressed by interaction.collectIsPressedAsState()
+    val currentOnHold by rememberUpdatedState(onHold)
+    val holding = remember { booleanArrayOf(false) }
+    LaunchedEffect(pressed) {
+        if (pressed && centred) {
+            delay(HOLD_MS)
+            holding[0] = true
+            currentOnHold(true)
+        } else if (holding[0]) {
+            holding[0] = false
+            currentOnHold(false)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { if (holding[0]) currentOnHold(false) }
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -188,7 +213,8 @@ private fun DialName(
                 interactionSource = interaction,
                 indication = null,
                 onClick = { onClick(centred) },
-                onLongClick = onLongClick,
+                // a hold is the comparison above, not a tap
+                onLongClick = {},
             ),
         contentAlignment = Alignment.Center,
     ) {

@@ -160,14 +160,20 @@ object PhotoDeveloper {
         val out = render(bitmap, look, stamp, tone, scene)
         val w = out.width
         val h = out.height
-        val uri = save(context, out, jpegQuality, folder, prefix, taken)
+        val uri = save(context, out, jpegQuality, folder, prefix, taken, describe(look))
         val ts = THUMB_SIZE.toFloat() / max(w, h)
         val thumb = Bitmap.createScaledBitmap(out, max(1, (w * ts).roundToInt()), max(1, (h * ts).roundToInt()), true)
         out.recycle()
         return VintageCamera.Shot(uri, thumb)
     }
 
-    /** Re-develops a picture from the gallery with the current look. Keeps its aspect ratio. */
+    /**
+     * What the photo's EXIF ImageDescription says about how it was made, e.g. "MEMORY · 80%":
+     * the in-app viewer shows it, and so do most gallery apps.
+     */
+    fun describe(look: Look): String = "${look.preset.name} · ${(look.intensity * 100).roundToInt()}%"
+
+    /** Re-develops a picture from the gallery with [look]. Keeps its aspect ratio. */
     fun importPhoto(
         context: Context,
         uri: Uri,
@@ -178,6 +184,46 @@ object PhotoDeveloper {
         folder: String,
         subjects: SubjectFinder? = null,
     ): VintageCamera.Shot {
+        val argb = decodeImport(context, uri, longSide)
+        // The original's real time: stamped on the picture (unless the user picked a custom date)
+        // and kept in the saved file's EXIF, so the copy sorts next to the original in any gallery.
+        val original = exifDateTime(context, uri)
+        val scene = sceneOf(argb, look, null, subjects, flashFired = exifFlashFired(context, uri))
+        return develop(
+            context, argb, look, importStamp(stamp, original), jpegQuality, folder,
+            prefix = IMPORT_PREFIX, taken = original ?: LocalDateTime.now(), scene = scene,
+        )
+    }
+
+    /**
+     * How [uri] would come out of [importPhoto] with [look], without saving it: rendered from
+     * [base] (from [decodeImport], not consumed), for the import screen's previews.
+     */
+    fun previewImport(
+        context: Context,
+        uri: Uri,
+        base: Bitmap,
+        look: Look,
+        stamp: VintageCamera.Stamp?,
+        subjects: SubjectFinder? = null,
+    ): Bitmap {
+        val copy = base.copy(Bitmap.Config.ARGB_8888, true)
+        val scene = sceneOf(copy, look, null, subjects, flashFired = exifFlashFired(context, uri))
+        return render(copy, look, importStamp(stamp, exifDateTime(context, uri)), scene = scene)
+    }
+
+    /** The date imprint of an imported photo: its own day, unless the user picked a date. */
+    private fun importStamp(stamp: VintageCamera.Stamp?, original: LocalDateTime?): Pair<String, StampColor>? =
+        stamp?.let { st ->
+            val day = if (st.date == null) original?.toLocalDate() else null
+            st.text(day ?: LocalDate.now()) to st.color
+        }
+
+    /** File-name prefix of re-coloured imports (shots use "VC"). */
+    const val IMPORT_PREFIX = "VC_EDIT"
+
+    /** A gallery picture, upright, in sRGB ARGB_8888, with a long side of at most [longSide]. */
+    fun decodeImport(context: Context, uri: Uri, longSide: Int): Bitmap {
         val resolver = context.contentResolver
         // ImageDecoder applies the EXIF orientation for us.
         val src = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
@@ -190,20 +236,8 @@ object PhotoDeveloper {
                 decoder.setTargetSize(max(1, (size.width * s).roundToInt()), max(1, (size.height * s).roundToInt()))
             }
         }
-        val argb = if (src.config == Bitmap.Config.ARGB_8888) src
+        return if (src.config == Bitmap.Config.ARGB_8888) src
         else src.copy(Bitmap.Config.ARGB_8888, false).also { src.recycle() }
-        // The original's real time: stamped on the picture (unless the user picked a custom date)
-        // and kept in the saved file's EXIF, so the copy sorts next to the original in any gallery.
-        val original = exifDateTime(context, uri)
-        val scene = sceneOf(argb, look, null, subjects, flashFired = exifFlashFired(context, uri))
-        val stampPair = stamp?.let { st ->
-            val day = if (st.date == null) original?.toLocalDate() else null
-            st.text(day ?: LocalDate.now()) to st.color
-        }
-        return develop(
-            context, argb, look, stampPair, jpegQuality, folder,
-            prefix = "VC_EDIT", taken = original ?: LocalDateTime.now(), scene = scene,
-        )
     }
 
     /** Whether the photo's EXIF says the flash fired. */
@@ -231,7 +265,7 @@ object PhotoDeveloper {
      * by MediaStore, so without it a shot (or an imported old photo) lands on the wrong day.
      * The picture is already upright, so the orientation tag stays "normal".
      */
-    private fun writeExif(context: Context, uri: Uri, taken: LocalDateTime, w: Int, h: Int) {
+    private fun writeExif(context: Context, uri: Uri, taken: LocalDateTime, w: Int, h: Int, description: String?) {
         val stamp = taken.format(EXIF_TIME)
         context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
             val exif = ExifInterface(pfd.fileDescriptor)
@@ -239,6 +273,7 @@ object PhotoDeveloper {
             exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
             exif.setAttribute(ExifInterface.TAG_DATETIME, stamp)
             exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Vintage Cam")
+            if (description != null) exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
             exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, h.toString())
@@ -247,7 +282,15 @@ object PhotoDeveloper {
     }
 
     /** [folder] is a MediaStore relative path such as "DCIM/Camera". */
-    private fun save(context: Context, bmp: Bitmap, quality: Int, folder: String, prefix: String, taken: LocalDateTime): Uri {
+    private fun save(
+        context: Context,
+        bmp: Bitmap,
+        quality: Int,
+        folder: String,
+        prefix: String,
+        taken: LocalDateTime,
+        description: String?,
+    ): Uri {
         val name = prefix + "_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -265,7 +308,7 @@ object PhotoDeveloper {
                 check(bmp.compress(Bitmap.CompressFormat.JPEG, quality, os)) { "JPEG encode failed" }
             }
             // A missing EXIF block must not lose the photo: it is saved either way.
-            runCatching { writeExif(context, uri, taken, bmp.width, bmp.height) }
+            runCatching { writeExif(context, uri, taken, bmp.width, bmp.height, description) }
                 .onFailure { Log.w(TAG, "EXIF not written", it) }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)

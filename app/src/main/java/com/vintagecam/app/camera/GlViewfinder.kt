@@ -44,6 +44,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     @Volatile var scene: Scene = Scene.NONE
     @Volatile var stamp: Stamp? = null
     @Volatile var mirror: Boolean = false
+    /** Show the camera's picture without the look (before/after comparison). */
+    @Volatile var compare: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                requestRender()
+            }
+        }
 
     /**
      * Receives, every [REF_INTERVAL_MS], a small ungraded copy of the whole camera frame as this
@@ -480,16 +488,18 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             return ok
         }
 
-        private fun draw(cs: CamSurface, lk: Look) {
+        private fun draw(cs: CamSurface, look: Look) {
+            val original = compare
+            val lk = if (original) look.original() else look
             val p = lk.preset
-            val sc = scene
+            val sc = if (original) Scene.NONE else scene
             // the preset's whole colour pipeline (or an imported LUT), baked into one 3D LUT
             val lut = p.grade
             if (uploadedLut !== lut) {
                 uploadLut(lut)
                 uploadedLut = lut
             }
-            val stp = stamp
+            val stp = if (original) null else stamp
             val stampKey = stp?.let { Triple(it, viewW, viewH) }
             if (stp != null && stampKey != uploadedStamp) {
                 uploadStamp(stp)
