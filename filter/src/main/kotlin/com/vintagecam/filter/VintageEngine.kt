@@ -67,13 +67,14 @@ object VintageEngine {
             grain = look.grainAmount(longSide),
             grainCell = look.grainCell(longSide),
             chroma = look.chromaAmount(longSide),
+            chromaCell = look.chromaCell(longSide),
         )
         forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, fin, glow, seed) }
     }
 
     private class Finish(
         val vignette: Float, val bloom: Float, val bloomTint: FloatArray, val grain: Float, val grainCell: Float,
-        val chroma: Float,
+        val chroma: Float, val chromaCell: Float,
     )
 
     internal inline fun forRows(n: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
@@ -179,6 +180,9 @@ object VintageEngine {
         // grain clumps bigger than a pixel: smooth value noise on a lattice of that size
         val clumped = f.grainCell > CLUMP_MIN
         val invCell = 1f / f.grainCell
+        // colour noise: soft blotches of their own size, or per-pixel when they'd be under a pixel
+        val blotchy = f.chromaCell > CLUMP_MIN
+        val invChromaCell = 1f / f.chromaCell
         val gs = FloatArray(3)
 
         for (y in y0 until y1) {
@@ -220,8 +224,18 @@ object VintageEngine {
                     val n = v * grain * (0.45f + shadow)
                     r += n; g += n; b += n
                     if (chroma > 0f) {
-                        rng = xorshift(rng); val u3 = (rng ushr 8) * INV_2_24 - 0.5f
-                        rng = xorshift(rng); val u4 = (rng ushr 8) * INV_2_24 - 0.5f
+                        val u3: Float
+                        val u4: Float
+                        if (blotchy) {
+                            // two independent fields (other seeds), same spread as the per-pixel draw
+                            val cx2 = x * invChromaCell
+                            val cy2 = y * invChromaCell
+                            u3 = valueNoise(cx2, cy2, seed + CHROMA_SEED_R) * CHROMA_BLOTCH_GAIN
+                            u4 = valueNoise(cx2, cy2, seed + CHROMA_SEED_B) * CHROMA_BLOTCH_GAIN
+                        } else {
+                            rng = xorshift(rng); u3 = (rng ushr 8) * INV_2_24 - 0.5f
+                            rng = xorshift(rng); u4 = (rng ushr 8) * INV_2_24 - 0.5f
+                        }
                         val k = chroma * shadow * shadow
                         r += u3 * k
                         b += u4 * k
@@ -240,6 +254,16 @@ object VintageEngine {
 
     /** Interpolating the lattice lowers the noise's spread; this brings it back to the per-pixel level. */
     private const val CLUMP_GAIN = 1.35f
+
+    /**
+     * Value noise is triangular in -1..1 (σ ≈ 0.41 before interpolation); the per-pixel colour
+     * draw is uniform in -0.5..0.5 (σ ≈ 0.29). This brings the blotches to the same spread.
+     */
+    private const val CHROMA_BLOTCH_GAIN = CLUMP_GAIN * 0.29f / 0.41f
+
+    /** Seed offsets of the two colour-noise fields (the GPU uses its own, same idea). */
+    private const val CHROMA_SEED_R = 0x3c6ef372
+    private const val CHROMA_SEED_B = 0x5be0cd19
 
     /**
      * Smooth value noise at (x, y) in lattice units: each lattice point holds a triangular random

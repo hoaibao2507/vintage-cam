@@ -273,15 +273,17 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
     LaunchedEffect(s.wb) { cam.setWhiteBalance(s.wb) }
     LaunchedEffect(s.lowLight) { cam.setLowLightBoost(s.lowLight) }
     val lowLightSupported by cam.lowLightSupported.collectAsStateWithLifecycle()
-    // The still stream is sized to the chosen resolution, so changing it rebinds the camera.
-    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution, cameraAsleep) {
+    val bokehSupported by cam.bokehSupported.collectAsStateWithLifecycle()
+    // The still stream is sized to the chosen resolution and portrait mode is a different
+    // camera selector, so changing either rebinds the camera.
+    LaunchedEffect(lens, smooth, glView, bindGen, s.resolution, s.bokeh, cameraAsleep) {
         if (cameraAsleep) {
             cam.unbind()
             return@LaunchedEffect
         }
         if (smooth && glView == null) return@LaunchedEffect
         val mode = if (smooth) ViewfinderMode.SMOOTH else ViewfinderMode.LCD
-        cam.bind(owner, lens, mode, if (smooth) glView else null, s.resolution.longSide) { message = it }
+        cam.bind(owner, lens, mode, if (smooth) glView else null, s.resolution.longSide, s.bokeh) { message = it }
     }
     LaunchedEffect(message) { if (message != null) { delay(3000); message = null } }
     LaunchedEffect(hintGen) { if (hint != null) { delay(1400); hint = null } }
@@ -693,6 +695,7 @@ fun CameraScreen(cam: VintageCamera, store: SettingsStore, luts: LutStore, shutt
             store = store,
             luts = lutPresets,
             lowLightSupported = lowLightSupported,
+            bokehSupported = bokehSupported,
             onImportLut = { pickLut.launch(arrayOf("*/*")) },
             onDeleteLut = { lutToDelete = it },
             onDismiss = { showSettings = false },

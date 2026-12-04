@@ -73,6 +73,7 @@ fun SettingsSheet(
     store: SettingsStore,
     luts: List<Preset>,
     lowLightSupported: Boolean,
+    bokehSupported: Boolean,
     onImportLut: () -> Unit,
     onDeleteLut: (Preset) -> Unit,
     onDismiss: () -> Unit,
@@ -183,8 +184,12 @@ fun SettingsSheet(
                         if (lowLightSupported) {
                             GlassChip("Chế độ thiếu sáng", active = s.lowLight) { store.update { it.copy(lowLight = !it.lowLight) } }
                         }
+                        if (bokehSupported) {
+                            GlassChip("Xóa phông", active = s.bokeh) { store.update { it.copy(bokeh = !it.bokeh) } }
+                        }
                     }
                     if (lowLightSupported) Hint("Thiếu sáng: máy tự làm sáng khung ngắm khi chụp chỗ tối (Android 15 trở lên).")
+                    if (bokehSupported) Hint("Xóa phông: dùng chế độ chân dung của hãng điện thoại để làm mờ hậu cảnh. Chụp chậm hơn; cân bằng trắng tự chọn có thể không áp dụng.")
                 }
 
                 Header("Date stamp")

@@ -128,8 +128,17 @@ class Preset(
 
 object Presets {
     /**
-     * Canon IXUS / IXY (early DIGIC) in daylight: a light warm balance, vivid reds, oranges and
-     * yellows that don't go blotchy, a deep clear blue sky, highlights that roll off gently.
+     * Canon IXUS / IXY (DIGIC, DIGIC II) in daylight: a light warm balance, vivid reds and lively
+     * greens, yellows kept clean rather than loud, natural skin, a deep clear blue sky (cyans
+     * pulled toward blue, blues dark with a faint violet), high contrast with little highlight
+     * room, a lens that is crisp in the middle and very soft in the corners, almost no fringing.
+     *
+     * Measured on the IXUS 50 / SD400 (Imaging Resource): reds and greens a bit oversaturated,
+     * yellows a bit undersaturated, cyans shifted toward blue for nicer skies, blues dark and
+     * purplish, high contrast with lost highlight detail, very soft corners, very low CA.
+     * dpreview (same camera): vivid but natural colour with highly saturated reds, a default
+     * contrast lower than most rivals, an auto white balance left deliberately warm under
+     * tungsten (red +11 %, blue −21 %), some edge softness at wide angle.
      */
     val IXUS = Preset(
         id = "ixus", name = "IXUS",
@@ -143,14 +152,15 @@ object Presets {
         hues = HueTune(
             red = HueBand(sat = 0.14f),
             orange = HueBand(sat = 0.05f, lum = 0.02f),
-            yellow = HueBand(hue = -4f, sat = 0.16f),
-            green = HueBand(hue = -4f, sat = -0.04f),
-            aqua = HueBand(hue = 6f),
-            blue = HueBand(hue = 6f, sat = 0.22f, lum = -0.14f),
+            yellow = HueBand(hue = -2f, sat = -0.04f),
+            green = HueBand(hue = -2f, sat = 0.10f),
+            aqua = HueBand(hue = 12f, sat = 0.04f),
+            blue = HueBand(hue = 8f, sat = 0.16f, lum = -0.16f),
+            purple = HueBand(sat = 0.06f),
         ),
-        contrast = 0.38f,
+        contrast = 0.42f,
         gamma = 0.96f,
-        whitePoint = 0.97f,
+        whitePoint = 0.95f,
         blackLift = 0.025f,
         saturation = 1.04f,
         shadowTint = floatArrayOf(-0.006f, 0.006f, 0.020f),
@@ -160,9 +170,9 @@ object Presets {
         chromaNoise = 0.030f,
         bloom = 0.24f,
         bloomThreshold = 0.72f,
-        // natural sharpness that softens toward the edges, a light purple fringe on contrasty edges
-        edgeSoftness = 0.25f,
-        aberration = 0.0016f,
+        // natural sharpness in the middle, corners that go very soft; barely any colour fringe
+        edgeSoftness = 0.38f,
+        aberration = 0.0006f,
     )
 
     /**
@@ -192,8 +202,9 @@ object Presets {
         saturation = 1.14f,
         shadowTint = floatArrayOf(-0.006f, 0.010f, 0.026f),
         highlightTint = floatArrayOf(0.004f, 0.006f, 0.010f),
-        // lighter than before the flash light: its fall-off darkens the background already
-        vignette = 0.26f,
+        // lighter than before the flash light: its fall-off darkens the background already; the
+        // rest is the small flash tube's uneven cover at wide angle (darker corners)
+        vignette = 0.30f,
         grain = 0.055f,
         chromaNoise = 0.060f,
         bloom = 0.42f,
@@ -256,6 +267,13 @@ object Presets {
     /**
      * Sony Cyber-shot (Super HAD CCD): cool teal/cyan, saturated fluorescent greens and neon
      * violet/pink, the pale cool skin of old Sony sensors, crisp contrast and deep cold shadows.
+     *
+     * Measured on the DSC-W7 (Imaging Resource): high contrast with darkish mid-tones, bright reds
+     * and greens oversaturated, blues turning purple, moderately strong colour fringing at wide
+     * angle. The cool cast is this look's own taste (the W7's auto white balance ran warm).
+     * dpreview (same camera): vibrant colour, highlights clipped sharply (a Cyber-shot trait),
+     * harsh noise reduction that smooths foliage even at ISO 100, "a bit soft and slightly
+     * over-sharpened", only a small colour fringe.
      */
     val CYBER = Preset(
         id = "cyber", name = "CYBER",
@@ -267,17 +285,17 @@ object Presets {
             -0.04f, 0.10f, 0.94f,
         ),
         hues = HueTune(
-            red = HueBand(sat = 0.05f),
+            red = HueBand(sat = 0.12f),
             orange = HueBand(hue = -3f, sat = -0.12f, lum = 0.02f),
             yellow = HueBand(hue = 6f, sat = -0.08f),
             green = HueBand(hue = 6f, sat = 0.20f),
             aqua = HueBand(sat = 0.25f),
-            blue = HueBand(hue = -8f, sat = 0.10f),
+            blue = HueBand(hue = -8f, sat = 0.10f, lum = -0.05f),
             purple = HueBand(sat = 0.25f),
             magenta = HueBand(sat = 0.25f),
         ),
-        contrast = 0.44f,
-        gamma = 1.0f,
+        contrast = 0.48f,
+        gamma = 1.04f,
         whitePoint = 0.92f,
         blackLift = 0.015f,
         saturation = 1.05f,
@@ -288,9 +306,10 @@ object Presets {
         chromaNoise = 0.035f,
         bloom = 0.25f,
         bloomThreshold = 0.72f,
-        // Zeiss-style crisp edges: sharper than the default
+        // crisp, over-sharpened edges over noise-reduced, smoothed mid-size detail
         softness = 0.32f,
-        edgeSoftness = 0.10f,
+        microContrast = 0.90f,
+        edgeSoftness = 0.14f,
         aberration = 0.0012f,
     )
 
@@ -329,79 +348,121 @@ object Presets {
     )
 
     /**
-     * Fujifilm FinePix (Super CCD): neutral with a hint of green, foliage kept in many separate
-     * shades, a cyan-leaning blue sky, gentle contrast and a wide highlight range for clouds.
+     * Fujifilm FinePix (Super CCD): near neutral with a hint of green and a slight warmth, foliage
+     * kept in many separate shades, natural reds that lean a little orange, a clear sky (cyan
+     * pulled toward blue), restrained saturation, flat calm mid-tones between hard-clipped
+     * shadows and highlights, clean low-noise texture with crisp, slightly haloed edges, no
+     * vignette, corners that soften at wide angle with a light colour fringe.
+     *
+     * Measured on the FinePix F30 (Imaging Resource): fairly high contrast in sun, strong reds and
+     * blues slightly oversaturated, reds shifted toward orange, cyan toward blue, often a slight
+     * warm cast, visible sharpening halos, low noise, 5–6 px of fringing in the worst corner.
+     * dpreview (same camera): natural, accurate colour a little less saturated than most
+     * consumer cameras; a steep tone curve with fairly flat mid-tones but hard-clipped shadows and
+     * highlights; no visible vignetting; class-leading low noise.
      */
     val FINEPIX = Preset(
         id = "finepix", name = "FINEPIX",
         exposure = 1.03f,
-        wb = floatArrayOf(0.98f, 1.01f, 1.0f),
+        wb = floatArrayOf(1.0f, 1.01f, 0.98f),
         mixer = floatArrayOf(
             1.06f, -0.04f, -0.02f,
             -0.05f, 1.08f, -0.03f,
             -0.03f, 0.06f, 0.97f,
         ),
         hues = HueTune(
+            red = HueBand(hue = 4f, sat = 0.08f),
             orange = HueBand(sat = -0.04f, lum = 0.03f),
             // yellow-greens lean yellow, deep greens lean blue: the foliage spreads into shades
             yellow = HueBand(hue = -3f, sat = 0.05f, lum = 0.02f),
             green = HueBand(hue = 5f, sat = 0.10f, lum = -0.04f),
-            aqua = HueBand(sat = 0.12f),
-            blue = HueBand(hue = -14f, sat = 0.08f, lum = -0.04f),
+            aqua = HueBand(hue = 8f, sat = 0.10f),
+            blue = HueBand(hue = -4f, sat = 0.12f, lum = -0.06f),
         ),
-        contrast = 0.30f,
+        // flat mid-tones, hard ends: a gentle S with an early white point and clipped deep shadows
+        contrast = 0.24f,
         gamma = 1.0f,
-        whitePoint = 1.0f,
-        blackLift = 0.02f,
-        saturation = 1.10f,
+        whitePoint = 0.95f,
+        blackLift = -0.012f,
+        saturation = 1.04f,
         shadowTint = floatArrayOf(-0.010f, 0.014f, 0.016f),
         highlightTint = floatArrayOf(0.010f, 0.004f, 0.004f),
-        vignette = 0.20f,
-        grain = 0.040f,
-        chromaNoise = 0.030f,
+        vignette = 0.08f,
+        // the cleanest sensor of its day
+        grain = 0.030f,
+        chromaNoise = 0.020f,
         bloom = 0.20f,
         bloomThreshold = 0.72f,
-        edgeSoftness = 0.15f,
-        aberration = 0.0006f,
+        // crisp edges with the in-camera sharpening's halo, softer corners at wide angle
+        softness = 0.42f,
+        edgeSoftness = 0.28f,
+        aberration = 0.0014f,
     )
 
     /**
-     * Nikon Coolpix: accurate daylight balance with a touch of neutral yellow, natural lightly
-     * rosy skin, true-to-life saturation, medium contrast with clear mid-tones.
+     * Nikon Coolpix: a daylight balance that leans a little warm and red, lightly rosy skin,
+     * natural, bright colour with a little extra in reds and blues (a sky pulled from cyan toward
+     * blue), clear mid-tones with medium-high contrast and more highlight room than the others,
+     * very fine grain, soft, barely processed detail and a lens that stays sharp almost to the
+     * corners.
+     *
+     * Measured on the Coolpix 7900 (Imaging Resource): auto white balance warm with a red lean,
+     * reds and blues oversaturated quite a bit, cyan shifted toward blue, skin pink-orange at the
+     * default saturation, high contrast, very fine-grained noise, corners better than average,
+     * moderate fringing at wide angle.
+     * dpreview (same camera): natural, bright colour without exaggeration, far less processed
+     * than rivals, soft-looking images, blown highlights rare, edge-to-edge consistency, very
+     * little fringing, a little more (finer) noise at low ISO from lighter noise reduction.
      */
     val COOLPIX = Preset(
         id = "coolpix", name = "COOLPIX",
         exposure = 1.02f,
-        wb = floatArrayOf(1.0f, 1.0f, 0.98f),
+        wb = floatArrayOf(1.02f, 1.0f, 0.96f),
         mixer = floatArrayOf(
             1.02f, -0.01f, -0.01f,
             -0.01f, 1.02f, -0.01f,
             -0.01f, 0.02f, 0.99f,
         ),
         hues = HueTune(
-            red = HueBand(sat = 0.02f),
-            orange = HueBand(hue = -2f, sat = 0.02f),
+            red = HueBand(sat = 0.07f),
+            // rosy skin, held back from going orange
+            orange = HueBand(hue = -3f, sat = 0.04f),
+            aqua = HueBand(hue = 10f, sat = 0.04f),
+            blue = HueBand(hue = 5f, sat = 0.10f, lum = -0.06f),
         ),
-        contrast = 0.36f,
+        contrast = 0.38f,
         gamma = 1.0f,
-        whitePoint = 0.94f,
+        // more highlight room than the other brand looks
+        whitePoint = 0.97f,
         blackLift = 0.022f,
-        saturation = 1.0f,
+        saturation = 1.02f,
         shadowTint = floatArrayOf(0.0f, 0.002f, 0.010f),
-        highlightTint = floatArrayOf(0.006f, 0.006f, 0.0f),
+        highlightTint = floatArrayOf(0.008f, 0.005f, -0.002f),
         vignette = 0.20f,
-        grain = 0.045f,
-        chromaNoise = 0.030f,
+        // very fine grain, a touch more of it (lighter noise reduction)
+        grain = 0.040f,
+        chromaNoise = 0.025f,
         bloom = 0.20f,
         bloomThreshold = 0.75f,
-        // Nikkor: sharp almost to the corners
+        // soft, barely processed detail; Nikkor even to the corners with very little fringing
+        softness = 0.66f,
         edgeSoftness = 0.08f,
-        aberration = 0.0005f,
+        aberration = 0.0006f,
     )
 
     /**
      * Kodak EasyShare: warm, vivid "Kodak colour": strong reds, yellows and hot pinks, a bright
-     * blue, punchy contrast, dense colour in the highlights and a warm glow on whites and yellows.
+     * blue, lush greens, rich pinkish skin, punchy contrast, dense colour in the highlights and a
+     * warm glow on whites and yellows. Soft-ish detail without sharpening halos, very soft
+     * corners, a visible colour fringe and the most noise of the brand looks.
+     *
+     * Measured on the EasyShare V570 (Imaging Resource): bright, snappy pictures, very high
+     * contrast in harsh light, reds, blues and greens oversaturated quite a bit, skin oversaturated
+     * and pinkish, often a warm-red cast, slightly soft with no strong edge enhancement, very soft
+     * corners, moderately high fringing, moderate-to-high noise with smearing noise reduction.
+     * dpreview (EasyShare Z740): rich, saturated, vibrant yet natural "Kodak colour", a fairly
+     * steep contrast curve, slightly soft images, strong fringing in wide-angle corners, heavy
+     * noise reduction with chroma noise from ISO 200 up.
      */
     val EASYSHARE = Preset(
         id = "easyshare", name = "EASYSHARE",
@@ -414,13 +475,14 @@ object Presets {
         ),
         hues = HueTune(
             red = HueBand(sat = 0.20f),
-            orange = HueBand(sat = 0.06f, lum = 0.03f),
+            // dense, slightly pink skin
+            orange = HueBand(hue = -3f, sat = 0.10f, lum = 0.03f),
             yellow = HueBand(sat = 0.20f, lum = 0.03f),
-            green = HueBand(sat = 0.05f),
+            green = HueBand(sat = 0.14f),
             blue = HueBand(hue = -3f, sat = 0.25f, lum = -0.06f),
             magenta = HueBand(sat = 0.22f),
         ),
-        contrast = 0.45f,
+        contrast = 0.50f,
         gamma = 0.96f,
         whitePoint = 0.97f,
         blackLift = 0.03f,
@@ -428,13 +490,17 @@ object Presets {
         shadowTint = floatArrayOf(0.010f, 0.0f, 0.016f),
         highlightTint = floatArrayOf(0.016f, 0.010f, -0.008f),
         vignette = 0.24f,
-        grain = 0.045f,
-        chromaNoise = 0.035f,
+        // the noisiest of the brand looks, with noise reduction smoothing the finest texture
+        grain = 0.055f,
+        chromaNoise = 0.048f,
         bloom = 0.25f,
         bloomThreshold = 0.72f,
         bloomTint = floatArrayOf(1.0f, 0.90f, 0.70f),
-        edgeSoftness = 0.18f,
-        aberration = 0.0008f,
+        // slightly soft, no halos; very soft corners and a visible fringe on the wide end
+        softness = 0.64f,
+        microContrast = 0.94f,
+        edgeSoftness = 0.32f,
+        aberration = 0.0016f,
     )
 
     /**

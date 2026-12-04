@@ -73,6 +73,8 @@ data class AppSettings(
     val saveTo: SaveLocation = SaveLocation.CAMERA,
     /** Brighter viewfinder in the dark, on phones whose camera offers it (Android 15+). */
     val lowLight: Boolean = false,
+    /** The phone maker's portrait (background blur) mode, on phones that offer it to apps. */
+    val bokeh: Boolean = false,
     /** Smart look ([Look.smart]): adapts each photo to the faces in it. */
     val smart: Boolean = true,
 ) {
@@ -144,6 +146,7 @@ class SettingsStore(context: Context) {
             ev = prefs.getFloat("ev", d.ev),
             saveTo = enumOr("saveTo", d.saveTo),
             lowLight = prefs.getBoolean("lowLight", d.lowLight),
+            bokeh = prefs.getBoolean("bokeh", d.bokeh),
             smart = prefs.getBoolean("smart", d.smart),
         )
     }
@@ -173,6 +176,7 @@ class SettingsStore(context: Context) {
             putFloat("ev", s.ev)
             putString("saveTo", s.saveTo.name)
             putBoolean("lowLight", s.lowLight)
+            putBoolean("bokeh", s.bokeh)
             putBoolean("smart", s.smart)
         }.apply()
     }

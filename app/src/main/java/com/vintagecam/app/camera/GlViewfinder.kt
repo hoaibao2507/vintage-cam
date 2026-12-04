@@ -45,6 +45,19 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     @Volatile var stamp: Stamp? = null
     @Volatile var mirror: Boolean = false
 
+    /**
+     * Receives, every [REF_INTERVAL_MS], a small ungraded copy of the whole camera frame as this
+     * shader samples it (ARGB pixels, width, height; sensor orientation, rows bottom-up). It is the
+     * tone reference saved photos are matched to and the frame the viewfinder's [Scene] is read
+     * from. Called on the GL thread with a fresh array: hand it off, don't work there.
+     *
+     * Why from here and not from an ImageAnalysis stream: the shader's external texture and
+     * CameraX's RGBA conversion turn the camera's YUV into RGB with different code (and, on many
+     * phones, different range/matrix), so a reference from the other stream made photos come out
+     * with a different contrast than the viewfinder had shown.
+     */
+    @Volatile var onReference: ((IntArray, Int, Int) -> Unit)? = null
+
     /** 0 = full quality · 1 = warm: no softness pass · 2 = hot: no glow either. */
     @Volatile private var quality = 0
     /** Shader pixels per view pixel; the display compositor scales the surface up for free. */
@@ -189,6 +202,15 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var snapW = 0
         private var snapH = 0
 
+        // Tone reference: the raw camera frame, small, read back a few times a second.
+        private val refTex = IntArray(1)
+        private val refFbo = IntArray(1)
+        private var refW = 0
+        private var refH = 0
+        private var refAt = 0L
+        private var refBuf: ByteBuffer? = null
+        private val identity = FloatArray(16).also { android.opengl.Matrix.setIdentityM(it, 0) }
+
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             try {
                 // A new EGL context: everything from a previous one is gone.
@@ -210,6 +232,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 snapFbo[0] = 0
                 snapW = 0
                 snapH = 0
+                refTex[0] = 0
+                refFbo[0] = 0
+                refW = 0
+                refH = 0
                 program = buildProgram(VERTEX_SHADER, FRAGMENT_SHADER)
                 aPos = GLES20.glGetAttribLocation(program, "aPos")
                 // Without the blur program the viewfinder still works, just without glow.
@@ -308,6 +334,12 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 cs.st.getTransformMatrix(texMatrix)
                 draw(cs, lk)
                 if (snapCallback != null) answerSnapshot(readSnapshot())
+                val sink = onReference
+                val now = android.os.SystemClock.uptimeMillis()
+                if (sink != null && now - refAt >= REF_INTERVAL_MS) {
+                    refAt = now
+                    readReference(cs)?.let { sink(it, refW, refH) }
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "draw failed", t)
                 // don't leave a glow target bound for the next frame
@@ -358,6 +390,68 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val upright = Bitmap.createBitmap(raw, 0, 0, w, h, Matrix().apply { preScale(1f, -1f) }, false)
             if (upright !== raw) raw.recycle()
             return upright
+        }
+
+        /**
+         * Draws the whole camera frame, ungraded (pass 3, no centre-crop), into a small target
+         * and reads it back as ARGB pixels. Runs right after [draw], whose program and camera
+         * texture are still bound. Null if the target can't be made.
+         */
+        private fun readReference(cs: CamSurface): IntArray? {
+            val s = REF_LONG_SIDE.toFloat() / max(cs.width, cs.height)
+            val w = max(8, (cs.width * s).toInt())
+            val h = max(8, (cs.height * s).toInt())
+            if (!ensureRefTarget(w, h)) return null
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, refFbo[0])
+            GLES20.glViewport(0, 0, w, h)
+            GLES20.glUseProgram(program)
+            // uv 0..1 straight onto the texture: the full frame, as the still captures it
+            GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, identity, 0)
+            GLES20.glUniform1i(u("uPass"), 3)
+            drawQuad(aPos)
+            val buf = refBuf?.takeIf { it.capacity() >= w * h * 4 }
+                ?: ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder()).also { refBuf = it }
+            buf.rewind()
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buf)
+            GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, uvToTex, 0)
+            GLES20.glUniform1i(u("uPass"), 0)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, viewW, viewH)
+            val px = IntArray(w * h)
+            for (i in px.indices) {
+                val o = i * 4
+                val r = buf.get(o).toInt() and 0xff
+                val g = buf.get(o + 1).toInt() and 0xff
+                val b = buf.get(o + 2).toInt() and 0xff
+                px[i] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            return px
+        }
+
+        private fun ensureRefTarget(w: Int, h: Int): Boolean {
+            if (refTex[0] != 0 && w == refW && h == refH) return true
+            if (refTex[0] == 0) {
+                GLES20.glGenTextures(1, refTex, 0)
+                GLES20.glGenFramebuffers(1, refFbo, 0)
+            }
+            // a unit no sampler reads (as the snapshot target)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, refTex[0])
+            GLES20.glTexImage2D(
+                GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null,
+            )
+            setLinearClamp(GLES20.GL_TEXTURE_2D)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, refFbo[0])
+            GLES20.glFramebufferTexture2D(
+                GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, refTex[0], 0,
+            )
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            refW = if (ok) w else 0
+            refH = if (ok) h else 0
+            if (!ok) Log.w(TAG, "tone reference target incomplete")
+            return ok
         }
 
         private fun ensureSnapTarget(w: Int, h: Int): Boolean {
@@ -486,6 +580,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(u("uSoftKEdge"), softKEdge)
             GLES20.glUniform1f(u("uCa"), ca)
             GLES20.glUniform1f(u("uGrainCell"), lk.grainCell(longSide))
+            GLES20.glUniform1f(u("uChromaCell"), lk.chromaCell(longSide))
             GLES20.glUniform1f(u("uMicroK"), microK)
             // the scene step (Scene): skin guard on the sharpening, flash light and shoulder before the LUT
             GLES20.glUniform1f(u("uSkinGuard"), sc.skinGuard)
@@ -739,6 +834,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private const val BLUR_TAP_SPACING = 2f
         /** Diagonal micro-contrast tap offset per unit of [Look.microRadius]: √(5/12). */
         private const val MICRO_TAP_SPACING = 0.6455f
+        /** How often the tone reference ([onReference]) is read back from the GPU. */
+        const val REF_INTERVAL_MS = 150L
+        /** Long side of the tone reference frame: ~30 k pixels, plenty for histograms and the scene. */
+        private const val REF_LONG_SIDE = 200
 
         const val BLUR_VERTEX_SHADER = """#version 300 es
 in vec2 aPos;
@@ -852,6 +951,7 @@ uniform float uSoftK;
 uniform float uSoftKEdge;
 uniform float uCa;
 uniform float uGrainCell;
+uniform float uChromaCell;
 uniform float uMicroK;
 uniform float uSkinGuard;
 uniform float uKnee;
@@ -887,6 +987,20 @@ float hash(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+
+// Smooth value noise at q (lattice units): a triangular -1..1 value per lattice point, blended
+// with smoothstep weights (VintageEngine.valueNoise; same kind of noise, not the same pattern).
+float valueNoise(vec2 q, float seed) {
+    vec2 i = floor(q);
+    vec2 f = fract(q);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 o = i + seed;
+    float a = hash(o) + hash(o + 17.3) - 1.0;
+    float b = hash(o + vec2(1.0, 0.0)) + hash(o + vec2(18.3, 17.3)) - 1.0;
+    float c = hash(o + vec2(0.0, 1.0)) + hash(o + vec2(17.3, 18.3)) - 1.0;
+    float d = hash(o + vec2(1.0, 1.0)) + hash(o + 18.3) - 1.0;
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
 // How much a colour looks like skin, 0..1 (Scene.skin).
@@ -954,6 +1068,12 @@ void main() {
         outColor = vec4(grade(adapt(s, vUv)), 1.0);
         return;
     }
+    if (uPass == 3) {
+        // Tone reference: the camera frame exactly as this shader receives it, ungraded. Saved
+        // photos are matched to it (ToneMatch), so they start from the colours shown here.
+        outColor = vec4(texture(uCam, vTex).rgb, 1.0);
+        return;
+    }
 
     vec3 c = texture(uCam, vTex).rgb;
     vec2 nc = vUv * 2.0 - 1.0;
@@ -1000,27 +1120,23 @@ void main() {
     if (uGrain > 0.0) {
         vec2 p = floor(vUv * uViewSize) + uSeed;
         float shadow = 1.0 - luma(col);
-        float g;
-        if (uGrainCell > 1.2) {
-            // film grain: smooth value noise on a lattice of clump-sized cells (as VintageEngine)
-            vec2 q = vUv * uViewSize / uGrainCell;
-            vec2 i = floor(q);
-            vec2 f = fract(q);
-            f = f * f * (3.0 - 2.0 * f);
-            vec2 o = i + uSeed;
-            float a = hash(o) + hash(o + 17.3) - 1.0;
-            float b = hash(o + vec2(1.0, 0.0)) + hash(o + vec2(18.3, 17.3)) - 1.0;
-            float cc = hash(o + vec2(0.0, 1.0)) + hash(o + vec2(17.3, 18.3)) - 1.0;
-            float dd = hash(o + vec2(1.0, 1.0)) + hash(o + 18.3) - 1.0;
-            g = mix(mix(a, b, f.x), mix(cc, dd, f.x), f.y) * 1.35;
-        } else {
-            g = hash(p) + hash(p + 17.3) - 1.0;
-        }
+        // film grain: smooth value noise on a lattice of clump-sized cells (as VintageEngine)
+        float g = uGrainCell > 1.2 ? valueNoise(vUv * uViewSize / uGrainCell, uSeed) * 1.35
+                                   : hash(p) + hash(p + 17.3) - 1.0;
         float n = g * uGrain * (0.45 + shadow);
         col += n;
         if (uChroma > 0.0) {
-            float u3 = hash(p + 41.7) - 0.5;
-            float u4 = hash(p + 73.1) - 0.5;
+            float u3;
+            float u4;
+            if (uChromaCell > 1.2) {
+                // CCD colour noise: soft blotches, coarser than the grain (VintageEngine's chroma)
+                vec2 cq = vUv * uViewSize / uChromaCell;
+                u3 = valueNoise(cq, uSeed + 311.7) * 0.955;
+                u4 = valueNoise(cq, uSeed + 547.3) * 0.955;
+            } else {
+                u3 = hash(p + 41.7) - 0.5;
+                u4 = hash(p + 73.1) - 0.5;
+            }
             float k = uChroma * shadow * shadow;
             col.r += u3 * k;
             col.b += u4 * k;

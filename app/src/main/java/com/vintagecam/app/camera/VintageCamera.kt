@@ -3,6 +3,7 @@ package com.vintagecam.app.camera
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.ImageFormat
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
@@ -25,6 +26,8 @@ import androidx.camera.core.UseCase
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
@@ -78,6 +81,12 @@ class VintageCamera(private val context: Context) {
     private val _lowLightSupported = MutableStateFlow(false)
     /** Whether the bound camera can brighten a dark scene by itself (low-light boost). */
     val lowLightSupported: StateFlow<Boolean> = _lowLightSupported
+    private val _bokehSupported = MutableStateFlow(false)
+    /**
+     * Whether the bound camera offers the phone maker's portrait (bokeh) mode through CameraX
+     * Extensions, in the current viewfinder mode. The blur itself is the maker's processing.
+     */
+    val bokehSupported: StateFlow<Boolean> = _bokehSupported
 
     @Volatile var look: Look = Look(Presets.IXUS)
     @Volatile var stamp: Stamp? = null
@@ -97,6 +106,10 @@ class VintageCamera(private val context: Context) {
     private var ev = 0f
     private var wb = WhiteBalance.AUTO
     private var lowLight = false
+    /** Fetched once per process; null until then, or where the phone has no extensions library. */
+    private var extensions: ExtensionsManager? = null
+    /** Counts bind/unbind calls so a bind still waiting for [extensions] can tell it is stale. */
+    private var bindGen = 0
     /** Sensor frame-rate cap from [setMaxFrameRate]; null = none. */
     private var fpsCap: Int? = null
     /** Whether a cap was ever set: from then on the uncapped range is set explicitly too. */
@@ -109,7 +122,6 @@ class VintageCamera(private val context: Context) {
     private var preview: Preview? = null
     private var analysis: ImageAnalysis? = null
     private var capture: ImageCapture? = null
-    private var reference: ImageAnalysis? = null
     private var boundOwner: LifecycleOwner? = null
 
     /** RGB histogram of the latest preview-pipeline frame, and when it was taken. */
@@ -125,8 +137,6 @@ class VintageCamera(private val context: Context) {
     private var viewScene = Scene.NONE
     /** The GPU viewfinder to hand [viewScene] to, in SMOOTH mode. */
     @Volatile private var sceneTarget: GlViewfinder? = null
-    /** Scratch for the small frame the SMOOTH mode's scene is read from. */
-    private var refPx = IntArray(0)
 
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
@@ -144,95 +154,30 @@ class VintageCamera(private val context: Context) {
     val hasFlashUnit: Boolean get() = camera?.cameraInfo?.hasFlashUnit() == true
     val isFront: Boolean get() = lensFacing == CameraSelector.LENS_FACING_FRONT
 
-    /** [captureLongSide] is the long side of the saved photo; the still stream is sized to match. */
+    /**
+     * [captureLongSide] is the long side of the saved photo; the still stream is sized to match.
+     * [bokeh] asks for the phone maker's portrait mode (CameraX Extensions) where it is offered
+     * (see [bokehSupported]); elsewhere the camera binds as usual.
+     */
     fun bind(
         owner: LifecycleOwner,
         lens: Int,
         mode: ViewfinderMode,
         glView: GlViewfinder?,
         captureLongSide: Int,
+        bokeh: Boolean,
         onError: (String) -> Unit,
     ) {
         lensFacing = lens
         if (lens != boundLens) wantedZoom = 1f
         boundLens = lens
+        val gen = ++bindGen
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
                 val provider = future.get()
-                val selector = CameraSelector.Builder().requireLensFacing(lens).build()
-                boundOwner?.let { o -> camera?.cameraInfo?.zoomState?.removeObservers(o) }
-                provider.unbindAll()
-                camera = null; preview = null; analysis = null; capture = null
-                reference?.clearAnalyzer()
-                reference = null
-                refHist = null
-                _lcdFrame.value = null
-                sceneTarget = if (mode == ViewfinderMode.SMOOTH) glView else null
-
-                val useCases = mutableListOf<UseCase>()
-                if (mode == ViewfinderMode.SMOOTH && glView != null) {
-                    val p = Preview.Builder()
-                        .setResolutionSelector(resolution(Size(1440, 1080)))
-                        .build()
-                    p.setSurfaceProvider(glView.surfaceProvider)
-                    preview = p
-                    useCases += p
-                    // Tiny frames from the same preview pipeline: the tone reference that
-                    // makes saved photos match what the viewfinder showed.
-                    val r = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolution(Size(320, 240)))
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                        .build()
-                    r.setAnalyzer(analysisExecutor, ::onReference)
-                    reference = r
-                    useCases += r
-                } else {
-                    val a = ImageAnalysis.Builder()
-                        .setResolutionSelector(resolution(Size(640, 480)))
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
-                        .build()
-                    a.setAnalyzer(analysisExecutor, ::onFrame)
-                    analysis = a
-                    useCases += a
-                }
-                val c = ImageCapture.Builder()
-                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-                    .setResolutionSelector(stillResolution(captureLongSide))
-                    .setTargetRotation(targetRotation)
-                    .build()
-                capture = c
-                useCases += c
-
-                val cam = try {
-                    provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
-                } catch (e: Exception) {
-                    // Some cameras can't run a third stream: bind without the tone reference.
-                    val ref = reference ?: throw e
-                    Log.w(TAG, "binding without tone reference", e)
-                    ref.clearAnalyzer()
-                    reference = null
-                    useCases -= ref
-                    provider.unbindAll()
-                    provider.bindToLifecycle(owner, selector, *useCases.toTypedArray())
-                }
-                camera = cam
-                boundOwner = owner
-                cam.cameraInfo.zoomState.observe(owner) { z ->
-                    _zoom.value = ZoomInfo(z.zoomRatio, z.minZoomRatio, z.maxZoomRatio)
-                }
-                c.flashMode = if (cam.cameraInfo.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF
-                updateRealFlash()
-                applyEv()
-                applyInterop()
-                _lowLightSupported.value = runCatching { cam.cameraInfo.isLowLightBoostSupported }.getOrDefault(false)
-                applyLowLight()
-                if (wantedZoom != 1f) {
-                    val z = cam.cameraInfo.zoomState.value
-                    val r = if (z != null) wantedZoom.coerceIn(z.minZoomRatio, z.maxZoomRatio) else wantedZoom
-                    cam.cameraControl.setZoomRatio(r)
+                withExtensions(provider) { ext ->
+                    if (gen == bindGen) bindNow(provider, ext, owner, lens, mode, glView, captureLongSide, bokeh, onError)
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "bind failed", e)
@@ -241,11 +186,115 @@ class VintageCamera(private val context: Context) {
         }, mainExecutor)
     }
 
+    /** Runs [then] on the main thread with the extensions manager (null if the phone has none). */
+    private fun withExtensions(provider: ProcessCameraProvider, then: (ExtensionsManager?) -> Unit) {
+        extensions?.let { return then(it) }
+        val f = ExtensionsManager.getInstanceAsync(context, provider)
+        f.addListener({
+            val ext = runCatching { f.get() }.onFailure { Log.w(TAG, "camera extensions unavailable", it) }.getOrNull()
+            extensions = ext
+            then(ext)
+        }, mainExecutor)
+    }
+
+    private fun bindNow(
+        provider: ProcessCameraProvider,
+        ext: ExtensionsManager?,
+        owner: LifecycleOwner,
+        lens: Int,
+        mode: ViewfinderMode,
+        glView: GlViewfinder?,
+        captureLongSide: Int,
+        bokeh: Boolean,
+        onError: (String) -> Unit,
+    ) {
+        try {
+            val base = CameraSelector.Builder().requireLensFacing(lens).build()
+            // LCD mode needs ImageAnalysis next to the extension, which only some phones allow.
+            val canBokeh = ext != null && runCatching {
+                ext.isExtensionAvailable(base, ExtensionMode.BOKEH) &&
+                    (mode == ViewfinderMode.SMOOTH || ext.isImageAnalysisSupported(base, ExtensionMode.BOKEH))
+            }.getOrDefault(false)
+            _bokehSupported.value = canBokeh
+            val selector = if (bokeh && canBokeh) {
+                runCatching { ext!!.getExtensionEnabledCameraSelector(base, ExtensionMode.BOKEH) }
+                    .onFailure { Log.w(TAG, "bokeh selector refused", it) }
+                    .getOrDefault(base)
+            } else base
+            boundOwner?.let { o -> camera?.cameraInfo?.zoomState?.removeObservers(o) }
+            provider.unbindAll()
+            camera = null; preview = null; analysis = null; capture = null
+            refHist = null
+            _lcdFrame.value = null
+            sceneTarget?.onReference = null
+            sceneTarget = if (mode == ViewfinderMode.SMOOTH) glView else null
+
+            val useCases = mutableListOf<UseCase>()
+            if (mode == ViewfinderMode.SMOOTH && glView != null) {
+                val p = Preview.Builder()
+                    .setResolutionSelector(resolution(Size(1440, 1080)))
+                    .build()
+                p.setSurfaceProvider(glView.surfaceProvider)
+                preview = p
+                useCases += p
+                // The tone reference that makes saved photos match what the viewfinder
+                // showed: the GPU reads back the very frames it draws (see onReference).
+                glView.onReference = { px, w, h -> analysisExecutor.execute { onReference(px, w, h) } }
+            } else {
+                val a = ImageAnalysis.Builder()
+                    .setResolutionSelector(resolution(Size(640, 480)))
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
+                a.setAnalyzer(analysisExecutor, ::onFrame)
+                analysis = a
+                useCases += a
+            }
+            val c = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setResolutionSelector(stillResolution(captureLongSide))
+                .setTargetRotation(targetRotation)
+                .build()
+            capture = c
+            useCases += c
+
+            val cases = useCases.toTypedArray()
+            val cam = if (selector === base) provider.bindToLifecycle(owner, base, *cases) else {
+                // Some makers list the mode but refuse this set of streams: fall back to normal.
+                runCatching { provider.bindToLifecycle(owner, selector, *cases) }.getOrElse {
+                    Log.w(TAG, "bokeh bind failed, binding without it", it)
+                    provider.unbindAll()
+                    provider.bindToLifecycle(owner, base, *cases)
+                }
+            }
+            camera = cam
+            boundOwner = owner
+            cam.cameraInfo.zoomState.observe(owner) { z ->
+                _zoom.value = ZoomInfo(z.zoomRatio, z.minZoomRatio, z.maxZoomRatio)
+            }
+            c.flashMode = if (cam.cameraInfo.hasFlashUnit()) flashMode else ImageCapture.FLASH_MODE_OFF
+            updateRealFlash()
+            applyEv()
+            applyInterop()
+            _lowLightSupported.value = runCatching { cam.cameraInfo.isLowLightBoostSupported }.getOrDefault(false)
+            applyLowLight()
+            if (wantedZoom != 1f) {
+                val z = cam.cameraInfo.zoomState.value
+                val r = if (z != null) wantedZoom.coerceIn(z.minZoomRatio, z.maxZoomRatio) else wantedZoom
+                cam.cameraControl.setZoomRatio(r)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "bind failed", e)
+            onError("Không mở được camera: ${e.message}")
+        }
+    }
+
     /**
      * Lets the camera sleep (e.g. while the photo viewer covers the screen): the sensor, the
      * ISP and the viewfinder all stop. [bind] wakes it again.
      */
     fun unbind() {
+        bindGen++
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -255,8 +304,7 @@ class VintageCamera(private val context: Context) {
                 Log.w(TAG, "unbind failed", e)
             }
             analysis?.clearAnalyzer()
-            reference?.clearAnalyzer()
-            camera = null; preview = null; analysis = null; capture = null; reference = null
+            camera = null; preview = null; analysis = null; capture = null
             refHist = null
         }, mainExecutor)
     }
@@ -357,10 +405,14 @@ class VintageCamera(private val context: Context) {
     private fun applyInterop() {
         val cam = camera ?: return
         val range = frameRateRange(cam)
-        cam.cameraControl.applyCamera2InteropAsync {
-            setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
-            if (range != null) setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
-        }
+        // Under a maker's extension (bokeh) these options may be refused; the maker's own
+        // white balance and frame rate then apply.
+        runCatching {
+            cam.cameraControl.applyCamera2InteropAsync {
+                setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
+                if (range != null) setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)
+            }
+        }.onFailure { Log.w(TAG, "Camera2 options not applied", it) }
     }
 
     /**
@@ -484,51 +536,19 @@ class VintageCamera(private val context: Context) {
     }
 
     /**
-     * Smooth mode: records the RGB histogram of a small preview-pipeline frame. A few per
-     * second are plenty for matching a photo, so the rest are dropped unread.
+     * Smooth mode: a small ungraded frame read back from the GPU viewfinder (see
+     * [GlViewfinder.onReference]). Its RGB histogram is the tone reference for the next photo,
+     * and the viewfinder's scene is read from it, so both come from the pixels on screen.
      */
-    private fun onReference(image: ImageProxy) {
-        if (System.currentTimeMillis() - refTime < REF_INTERVAL_MS) {
-            image.close()
-            return
-        }
+    private fun onReference(px: IntArray, w: Int, h: Int) {
         try {
-            val w = image.width
-            val h = image.height
-            val plane = image.planes[0]
-            val rowStride = plane.rowStride
-            val pixelStride = plane.pixelStride
-            val buf = plane.buffer
             val hist = IntArray(3 * ToneMatch.BINS)
-            // every other pixel, also kept as a small frame for the scene
-            val sw = (w + 1) / 2
-            val sh = (h + 1) / 2
-            if (refPx.size != sw * sh) refPx = IntArray(sw * sh)
-            var o = 0
-            var y = 0
-            while (y < h) {
-                var i = y * rowStride
-                var x = 0
-                while (x < w) {
-                    val r = buf.get(i).toInt() and 0xff
-                    val g = buf.get(i + 1).toInt() and 0xff
-                    val b = buf.get(i + 2).toInt() and 0xff
-                    hist[r]++
-                    hist[ToneMatch.BINS + g]++
-                    hist[2 * ToneMatch.BINS + b]++
-                    refPx[o++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
-                    i += pixelStride * 2
-                    x += 2
-                }
-                y += 2
-            }
+            ToneMatch.accumulate(px, w * h, 1, hist)
             refHist = hist
             refTime = System.currentTimeMillis()
-            updateViewScene(refPx, sw, sh)
+            updateViewScene(px, w, h)
         } catch (t: Throwable) {
             Log.w(TAG, "reference frame failed", t)
-        } finally {
-            image.close()
         }
     }
 
@@ -724,6 +744,9 @@ class VintageCamera(private val context: Context) {
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
                 inPreferredConfig = Bitmap.Config.ARGB_8888
+                // Some phones tag their JPEGs Display P3: decode into sRGB, the space the
+                // viewfinder, the LUTs and the saved JPEG all work in, or colours shift.
+                inPreferredColorSpace = ColorSpace.get(ColorSpace.Named.SRGB)
             }
             return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: error("JPEG decode failed")
         }
@@ -745,6 +768,7 @@ class VintageCamera(private val context: Context) {
 
     fun shutdown() {
         analysis?.clearAnalyzer()
+        sceneTarget?.onReference = null
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
         // queued behind the photos still being developed, which may need it

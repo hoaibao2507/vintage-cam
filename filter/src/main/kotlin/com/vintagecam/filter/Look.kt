@@ -1,7 +1,5 @@
 package com.vintagecam.filter
 
-import kotlin.math.sqrt
-
 /**
  * Everything the engine needs to render one image: the preset plus the user's tweaks.
  * The GPU viewfinder derives its uniforms from the same object, so both stay in sync.
@@ -63,10 +61,18 @@ data class Look(
     /** Strength of the preset's simulated flash ([Preset.flash]), scaled by [intensity]. */
     val flashAmount: Float get() = preset.flash * intensity
 
+    /**
+     * Size of a colour-noise blotch in pixels for an image whose long side is [longSide]: CCD
+     * colour noise comes in soft blotches a few pixels wide, coarser than the luma grain.
+     */
+    fun chromaCell(longSide: Int): Float = CHROMA_SIZE * longSide / VintageEngine.REFERENCE_SIZE
+
     fun vignetteAmount(): Float = if (vignette) preset.vignette * intensity else 0f
     fun glowAmount(): Float = if (glow) preset.bloom * intensity else 0f
-    fun grainAmount(longSide: Int): Float = if (grain) preset.grain * grainScale(longSide) * intensity else 0f
-    fun chromaAmount(longSide: Int): Float = if (grain) preset.chromaNoise * grainScale(longSide) * intensity else 0f
+    fun grainAmount(longSide: Int): Float =
+        if (grain) preset.grain * cellScale(grainCell(longSide)) * intensity else 0f
+    fun chromaAmount(longSide: Int): Float =
+        if (grain) preset.chromaNoise * cellScale(chromaCell(longSide)) * intensity else 0f
 
     companion object {
         const val DEFAULT_SOFTNESS = 0.55f
@@ -74,11 +80,19 @@ data class Look(
         /** Micro-contrast mask radius, as a fraction of the long side (about 9 px on a 5 MP photo). */
         const val MICRO_RADIUS = 0.0035f
 
+        /** Colour-noise blotch size in pixels of a 5 MP photo ([VintageEngine.REFERENCE_SIZE]). */
+        const val CHROMA_SIZE = 2.5f
+
         /**
-         * Grain is per-pixel; scale it so it reads the same in a small preview and a big photo
-         * (photo pixels get averaged when viewed fit-to-screen).
+         * Noise is drawn as a pattern of a fixed size relative to the picture (a cell of
+         * `size × longSide / REFERENCE_SIZE` pixels), so the same pattern lands on a 1440 px
+         * viewfinder and on a 4000 px photo. A cell smaller than a pixel can't be drawn, so the
+         * per-pixel noise is turned down by the share of the cell in the pixel: the amount that
+         * averaging (1/cell)² cells would leave. That is exactly what a big photo goes through when
+         * it is shown fit-to-screen, so the viewfinder and the saved photo, seen at the same size,
+         * carry the same grain. (The old √size scaling left the viewfinder ~1.7× grainier than
+         * the photo on screen.)
          */
-        fun grainScale(longSide: Int): Float =
-            sqrt(longSide.toFloat() / VintageEngine.REFERENCE_SIZE).coerceIn(0.35f, 1.6f)
+        fun cellScale(cell: Float): Float = cell.coerceIn(0.05f, 1f)
     }
 }

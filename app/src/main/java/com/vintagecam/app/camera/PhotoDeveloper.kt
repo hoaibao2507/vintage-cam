@@ -182,6 +182,8 @@ object PhotoDeveloper {
         // ImageDecoder applies the EXIF orientation for us.
         val src = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            // the look works in sRGB, as the camera path does: convert wide-gamut originals
+            decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
             val size = info.size
             val s = longSide.toFloat() / max(size.width, size.height)
             if (s < 1f) {
