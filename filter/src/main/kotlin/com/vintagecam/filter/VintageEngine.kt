@@ -118,6 +118,10 @@ object VintageEngine {
      * scale the colour as a whole (all channels by one factor), so hues stay put.
      */
     private fun adaptiveColorPass(px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene) {
+        if (s.flash <= 0f) {
+            shoulderColorPass(px, w, y0, y1, look, s)
+            return
+        }
         val t = look.intensity
         val lut = look.preset.grade
         val tmp = FloatArray(3)
@@ -159,6 +163,49 @@ object VintageEngine {
                 }
                 px[i] = pack(r, g, b)
             }
+        }
+    }
+
+    /**
+     * [adaptiveColorPass] without the flash: the shoulder's factor then depends only on the
+     * brightest channel's 8-bit level, so it comes from a 256-entry table, and the pixels below
+     * the knee (most of a picture) take the LUT's table-driven 8-bit lookup. Same result to the
+     * last bit: the table holds the very factor the per-pixel formula gives.
+     */
+    private fun shoulderColorPass(px: IntArray, w: Int, y0: Int, y1: Int, look: Look, s: Scene) {
+        val t = look.intensity
+        val lut = look.preset.grade
+        val tmp = FloatArray(3)
+        val knee = s.knee
+        val a = s.shoulder
+        val factor = FloatArray(256) { level ->
+            val top = level * INV255
+            if (top > knee) Scene.shoulder(top, knee, a) / top else 1f
+        }
+        for (i in y0 * w until y1 * w) {
+            val c = px[i]
+            val r8 = (c shr 16) and 0xff
+            val g8 = (c shr 8) and 0xff
+            val b8 = c and 0xff
+            var ri = r8 * INV255
+            var gi = g8 * INV255
+            var bi = b8 * INV255
+            val k = factor[max(r8, max(g8, b8))]
+            if (k == 1f) {
+                lut.sample8(r8, g8, b8, tmp)
+            } else {
+                ri *= k; gi *= k; bi *= k
+                lut.sample(ri, gi, bi, tmp)
+            }
+            var r = tmp[0]
+            var g = tmp[1]
+            var b = tmp[2]
+            if (t < 1f) {
+                r = ri + (r - ri) * t
+                g = gi + (g - gi) * t
+                b = bi + (b - bi) * t
+            }
+            px[i] = pack(r, g, b)
         }
     }
 
@@ -511,30 +558,44 @@ object VintageEngine {
                 for (y in y0 until y1) {
                     val dy = y - cy
                     val row = y * w
+                    // the rows red and blue are read from are the same along the whole row
+                    val redY = (cy + dy * sr).coerceIn(0f, h - 1f)
+                    val redY0 = redY.toInt()
+                    val redTop = redY0 * w
+                    val redBottom = min(redY0 + 1, h - 1) * w
+                    val redTy = redY - redY0
+                    val blueY = (cy + dy * sb).coerceIn(0f, h - 1f)
+                    val blueY0 = blueY.toInt()
+                    val blueTop = blueY0 * w
+                    val blueBottom = min(blueY0 + 1, h - 1) * w
+                    val blueTy = blueY - blueY0
                     for (x in 0 until w) {
                         val dx = x - cx
-                        val red = channel(src, w, h, cx + dx * sr, cy + dy * sr, 16)
-                        val blue = channel(src, w, h, cx + dx * sb, cy + dy * sb, 0)
+                        val red = channel(src, w, redTop, redBottom, redTy, cx + dx * sr, 16)
+                        val blue = channel(src, w, blueTop, blueBottom, blueTy, cx + dx * sb, 0)
                         px[row + x] = (src[row + x] and -0xff0100) or (red shl 16) or blue
                     }
                 }
             }
         }
 
-        /** Bilinear sample of one 8-bit channel (at bit [shift]) at (fx, fy), clamped to the image. */
-        private fun channel(src: IntArray, w: Int, h: Int, fx: Float, fy: Float, shift: Int): Int {
+        /**
+         * Bilinear sample of one 8-bit channel (at bit [shift]) at column [fx] (clamped to the
+         * image), between the rows starting at [top] and [bottom], [ty] of the way down.
+         */
+        @Suppress("NOTHING_TO_INLINE")
+        private inline fun channel(src: IntArray, w: Int, top: Int, bottom: Int, ty: Float, fx: Float, shift: Int): Int {
             val x = fx.coerceIn(0f, w - 1f)
-            val y = fy.coerceIn(0f, h - 1f)
-            val x0 = x.toInt(); val y0 = y.toInt()
-            val x1 = min(x0 + 1, w - 1); val y1 = min(y0 + 1, h - 1)
-            val tx = x - x0; val ty = y - y0
-            val a = (src[y0 * w + x0] shr shift) and 0xff
-            val b = (src[y0 * w + x1] shr shift) and 0xff
-            val c = (src[y1 * w + x0] shr shift) and 0xff
-            val d = (src[y1 * w + x1] shr shift) and 0xff
-            val top = a + (b - a) * tx
-            val bottom = c + (d - c) * tx
-            return (top + (bottom - top) * ty + 0.5f).toInt().coerceIn(0, 255)
+            val x0 = x.toInt()
+            val x1 = min(x0 + 1, w - 1)
+            val tx = x - x0
+            val a = (src[top + x0] shr shift) and 0xff
+            val b = (src[top + x1] shr shift) and 0xff
+            val c = (src[bottom + x0] shr shift) and 0xff
+            val d = (src[bottom + x1] shr shift) and 0xff
+            val upper = a + (b - a) * tx
+            val lower = c + (d - c) * tx
+            return (upper + (lower - upper) * ty + 0.5f).toInt().coerceIn(0, 255)
         }
     }
 

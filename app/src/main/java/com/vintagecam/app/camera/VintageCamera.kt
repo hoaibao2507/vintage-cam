@@ -17,6 +17,7 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ExperimentalZeroShutterLag
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -50,7 +51,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.ByteArrayInputStream
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.math.max
@@ -150,6 +154,10 @@ class VintageCamera(private val context: Context) {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private val developExecutor = Executors.newSingleThreadExecutor()
+    /** JPEG encoding and writing, so the next photo can be developed meanwhile. */
+    private val saveExecutor = Executors.newSingleThreadExecutor()
+    /** At most one developed photo waits for (or is in) [saveExecutor]: bounds the memory in a burst. */
+    private val saveSlot = Semaphore(1)
     private val mainExecutor = ContextCompat.getMainExecutor(context)
 
     // LCD viewfinder buffers (only touched on analysisExecutor).
@@ -206,6 +214,7 @@ class VintageCamera(private val context: Context) {
         }, mainExecutor)
     }
 
+    @androidx.annotation.OptIn(markerClass = [ExperimentalZeroShutterLag::class])
     private fun bindNow(
         provider: ProcessCameraProvider,
         ext: ExtensionsManager?,
@@ -261,8 +270,16 @@ class VintageCamera(private val context: Context) {
                 analysis = a
                 useCases += a
             }
+            // Zero shutter lag: the camera keeps the last frames in a ring buffer and the photo is
+            // the one from the moment the shutter was pressed, instead of a new capture started
+            // after it (0.1–0.3 s sooner, and the moment the viewfinder showed). CameraX itself
+            // falls back to the normal capture where the phone can't reprocess frames, on phones
+            // known to misbehave, and for shots the real flash lights. Not under an extension
+            // (portrait mode), which takes its own pictures.
+            val captureMode = if (selector === base) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG
+            else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
             val c = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setCaptureMode(captureMode)
                 .setResolutionSelector(stillResolution(captureLongSide))
                 .setTargetRotation(targetRotation)
                 .build()
@@ -665,8 +682,43 @@ class VintageCamera(private val context: Context) {
                     image.close()
                 }
                 mainExecutor.execute(onCaptured)
+                val taken = LocalDateTime.now()
                 // the photo's own EXIF knows whether the real flash fired (it decides on AUTO)
                 val flashFired = frame.flashFired ?: flashMayFire
+
+                // The full-size photo is decoded right away, next to the quick look below (JPEG
+                // decoding is one core's work, while the quick look runs the person finder), and
+                // then waits for the tone curves and scene the quick look works out.
+                val quick = CompletableFuture<Pair<IntArray?, Scene?>>()
+                developExecutor.execute {
+                    try {
+                        // a non-JPEG frame is handed over by decodeFull: the quick look must be done with it
+                        if (!frame.isJpeg) quick.get()
+                        val full = frame.decodeFull(out.longSide)
+                        val prepared = PhotoDeveloper.prepare(full, frame.rotation, mirror, out.longSide, out.ratio)
+                        val (toneCurves, previewScene) = quick.get()
+                        val sc = previewScene ?: PhotoDeveloper.sceneOf(prepared, look, toneCurves, subjects, flashFired)
+                        val rendered = PhotoDeveloper.render(prepared, look, stamp, toneCurves, sc)
+                        // encoding (one core) overlaps the next photo's developing (all cores)
+                        saveSlot.acquire()
+                        saveExecutor.execute {
+                            try {
+                                val shot = PhotoDeveloper.store(
+                                    context, rendered, look, out.jpegQuality, out.folder, taken = taken,
+                                )
+                                mainExecutor.execute { onSaved(shot) }
+                            } catch (t: Throwable) {
+                                Log.e(TAG, "saving failed", t)
+                                mainExecutor.execute { onFailure("Lưu ảnh thất bại: ${t.message}") }
+                            } finally {
+                                saveSlot.release()
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "develop failed", t)
+                        mainExecutor.execute { onFailure("Lưu ảnh thất bại: ${t.message}") }
+                    }
+                }
 
                 // Quick look: a subsampled decode is a fraction of the work of the full photo.
                 var tone: IntArray? = null
@@ -686,28 +738,16 @@ class VintageCamera(private val context: Context) {
                     // person mask and highlights, worked out once here and reused for the full photo
                     val sc = PhotoDeveloper.sceneOf(prepared, look, tone, subjects, flashFired)
                     scene = sc
+                    // the full photo can go on now; the quick look's own render runs alongside
+                    quick.complete(tone to sc)
                     val preview = PhotoDeveloper.render(prepared, look, stamp, tone, sc)
                     mainExecutor.execute { onPreview(preview) }
                 } catch (t: Throwable) {
                     // Not fatal: the thumbnail then appears when the photo is saved.
                     Log.w(TAG, "quick preview failed", t)
-                }
-
-                val toneCurves = tone
-                val previewScene = scene
-                developExecutor.execute {
-                    try {
-                        val full = frame.decodeFull(out.longSide)
-                        val prepared = PhotoDeveloper.prepare(full, frame.rotation, mirror, out.longSide, out.ratio)
-                        val sc = previewScene ?: PhotoDeveloper.sceneOf(prepared, look, toneCurves, subjects, flashFired)
-                        val shot = PhotoDeveloper.develop(
-                            context, prepared, look, stamp, out.jpegQuality, out.folder, tone = toneCurves, scene = sc,
-                        )
-                        mainExecutor.execute { onSaved(shot) }
-                    } catch (t: Throwable) {
-                        Log.e(TAG, "develop failed", t)
-                        mainExecutor.execute { onFailure("Lưu ảnh thất bại: ${t.message}") }
-                    }
+                } finally {
+                    // never leave the full photo waiting
+                    quick.complete(tone to scene)
                 }
             }
 
@@ -746,6 +786,8 @@ class VintageCamera(private val context: Context) {
         private val decoded: Bitmap?,
         val rotation: Int,
     ) {
+        val isJpeg: Boolean get() = jpeg != null
+
         /** Whether the real flash fired, from the JPEG's EXIF; null if unknown. */
         val flashFired: Boolean? = jpeg?.let { bytes ->
             runCatching { PhotoDeveloper.flashFired(ExifInterface(ByteArrayInputStream(bytes))) }.getOrNull()
@@ -811,6 +853,8 @@ class VintageCamera(private val context: Context) {
         captureExecutor.shutdown()
         // queued behind the photos still being developed, which may need it
         developExecutor.execute { subjects.close() }
+        // after the photos still developing have been handed over
+        developExecutor.execute { saveExecutor.shutdown() }
         developExecutor.shutdown()
     }
 

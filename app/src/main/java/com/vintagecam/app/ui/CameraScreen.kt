@@ -6,8 +6,6 @@ import android.content.IntentSender
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
-import android.os.StatFs
 import android.provider.MediaStore
 import android.media.MediaActionSound
 import android.os.SystemClock
@@ -380,20 +378,16 @@ fun CameraScreen(
         delay(if (f.lock) 6000 else 2500)
         if (focus?.id == f.id) focus = null
     }
-    // About how many more photos fit, for the status strip (rechecked after each saved photo).
-    // The last count stays up while photos are saving, so it doesn't blink with every shot.
-    var shotsLeft by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(s.resolution, s.ratio, s.jpeg, pendingSaves == 0) {
-        if (pendingSaves > 0) return@LaunchedEffect
-        val resolution = s.resolution
-        val ratio = s.ratio
-        val jpeg = s.jpeg
-        shotsLeft = withContext(Dispatchers.IO) {
-            runCatching {
-                val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes
-                ShotEstimate.shotsLeft(free, resolution.longSide, ratio, jpeg)
-            }.getOrNull()
-        } ?: shotsLeft
+    // The saving ring only shows when saving runs long (a burst queueing up, a slow or hot
+    // phone): each shot can already be viewed from its thumbnail, so a ring at every shot only
+    // made the camera look slow.
+    var slowSave by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingSaves > 0) {
+        slowSave = false
+        if (pendingSaves > 0) {
+            delay(SLOW_SAVE_MS)
+            slowSave = true
+        }
     }
     LaunchedEffect(stamp) { cam.stamp = stamp }
     LaunchedEffect(s.resolution, s.ratio, s.jpeg, s.saveTo) {
@@ -710,7 +704,7 @@ fun CameraScreen(
                             exit = fadeOut(uiTween()),
                             modifier = Modifier.align(Alignment.TopCenter),
                         ) {
-                            LcdStatusStrip(s, locked = aeAfLocked, shotsLeft = shotsLeft)
+                            LcdStatusStrip(s, locked = aeAfLocked)
                         }
                         if (comparing) {
                             Text(
@@ -832,7 +826,7 @@ fun CameraScreen(
                         Modifier.fillMaxWidth().padding(horizontal = 26.dp).padding(top = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Thumbnail(photos.firstOrNull(), saving = pendingSaves > 0) { openViewer(0) }
+                        Thumbnail(photos.firstOrNull(), saving = slowSave) { openViewer(0) }
                         Spacer(Modifier.weight(1f))
                         ShutterButton(enabled = !busy, countdown = countdown, onClick = shoot)
                         Spacer(Modifier.weight(1f))
@@ -1237,10 +1231,12 @@ private val ThumbOrigin = TransformOrigin(0.14f, 0.93f)
 private const val POSTVIEW_SIDE = 720
 /** A snapshot answered later than this (the viewfinder was paused) is out of date. */
 private const val POSTVIEW_MAX_WAIT_MS = 1000L
+/** Photos saving for longer than this, without a break, bring up the saving ring. */
+private const val SLOW_SAVE_MS = 1500L
 
 /**
  * The newest photo in a glass frame; tap to view it in the app. It pops in as soon as the quick
- * preview of a shot is ready, and an aqua ring turns while photos are still being saved.
+ * preview of a shot is ready, and an aqua ring turns while [saving] runs long.
  */
 @Composable
 private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
@@ -1285,7 +1281,9 @@ private fun Thumbnail(photo: Photo?, saving: Boolean, onOpen: () -> Unit) {
                 Icon(Icons.Outlined.PhotoLibrary, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
             }
         }
-        if (saving) SavingRing(Modifier.size(62.dp))
+        AnimatedVisibility(saving, enter = fadeIn(uiTween()), exit = fadeOut(uiTween())) {
+            SavingRing(Modifier.size(62.dp))
+        }
     }
 }
 

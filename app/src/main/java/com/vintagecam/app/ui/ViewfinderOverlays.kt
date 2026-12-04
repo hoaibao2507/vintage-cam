@@ -53,8 +53,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vintagecam.app.settings.AppSettings
-import com.vintagecam.app.settings.AspectRatio
-import com.vintagecam.app.settings.JpegQuality
 import com.vintagecam.app.settings.WhiteBalance
 import java.util.Locale
 import kotlin.math.abs
@@ -272,12 +270,13 @@ fun Modifier.viewfinderGestures(
 // ── status strip ─────────────────────────────────────────────────────────
 
 /**
- * The info line across the top of the picture, as on an early-2000s compact's LCD: size and
- * quality, then only what differs from normal (exposure, white balance, timer, burst, lock),
- * and on the right how many more photos fit on the phone.
+ * The info line across the top of the picture, as on an early-2000s compact's LCD: only what
+ * differs from normal (exposure, white balance, timer, burst, lock). Nothing at all otherwise.
  */
 @Composable
-fun LcdStatusStrip(s: AppSettings, locked: Boolean, shotsLeft: Int?, modifier: Modifier = Modifier) {
+fun LcdStatusStrip(s: AppSettings, locked: Boolean, modifier: Modifier = Modifier) {
+    val wbIcon = wbStripIcon(s.wb)
+    if (abs(s.ev) <= 0.01f && wbIcon == null && s.timer <= 0 && s.burst <= 1 && !locked) return
     Row(
         modifier
             .fillMaxWidth()
@@ -286,14 +285,11 @@ fun LcdStatusStrip(s: AppSettings, locked: Boolean, shotsLeft: Int?, modifier: M
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        LcdText("${s.resolution.label}·${qualityLetter(s.jpeg)}")
         if (abs(s.ev) > 0.01f) LcdText(String.format(Locale.US, "%+.1f", s.ev), Accent)
-        wbStripIcon(s.wb)?.let { LcdIcon(it) }
+        wbIcon?.let { LcdIcon(it) }
         if (s.timer > 0) LcdIcon(Icons.Outlined.Timer, "${s.timer}s")
         if (s.burst > 1) LcdIcon(Icons.Outlined.BurstMode, "×${s.burst}")
         if (locked) LcdText("AE-L", Accent)
-        Spacer(Modifier.weight(1f))
-        if (shotsLeft != null) LcdText("[ ${shotsLeft.coerceAtMost(9999)} ]")
     }
 }
 
@@ -313,51 +309,10 @@ private fun LcdIcon(icon: ImageVector, label: String? = null) {
     }
 }
 
-/** Canon's letters for JPEG quality: Superfine, Fine, Normal. */
-private fun qualityLetter(q: JpegQuality) = when (q) {
-    JpegQuality.HIGH -> "S"
-    JpegQuality.NORMAL -> "F"
-    JpegQuality.OLD -> "N"
-}
-
 private fun wbStripIcon(wb: WhiteBalance): ImageVector? = when (wb) {
     WhiteBalance.AUTO -> null
     WhiteBalance.DAYLIGHT -> Icons.Outlined.WbSunny
     WhiteBalance.CLOUDY -> Icons.Outlined.WbCloudy
     WhiteBalance.TUNGSTEN -> Icons.Outlined.WbIncandescent
     WhiteBalance.FLUORESCENT -> Icons.Outlined.WbIridescent
-}
-
-/** Rough photo-count estimate for the status strip. */
-object ShotEstimate {
-
-    /**
-     * About how many photos fit in [freeBytes], each [longSide] px on its long side, cropped to
-     * [ratio] from the camera's 4:3 frame and saved at [quality]. The look's grain makes JPEGs
-     * bigger than a phone camera's, hence the generous bytes per pixel. A small reserve is kept,
-     * as the phone needs some room of its own.
-     */
-    fun shotsLeft(freeBytes: Long, longSide: Int, ratio: AspectRatio, quality: JpegQuality): Int {
-        val usable = freeBytes - RESERVE_BYTES
-        if (usable <= 0) return 0
-        val (w, h) = pixels(longSide, ratio)
-        val perShot = w.toDouble() * h * bytesPerPixel(quality)
-        return (usable / perShot).toInt().coerceAtLeast(0)
-    }
-
-    /** Width and height of the saved photo (see PhotoDeveloper.prepare: the crop of a 4:3 frame). */
-    fun pixels(longSide: Int, ratio: AspectRatio): Pair<Int, Int> {
-        val frameShort = longSide * 3 / 4
-        val target = ratio.long.toFloat() / ratio.short
-        return if (target >= 4f / 3f) longSide to (longSide / target).roundToInt()
-        else (frameShort * target).roundToInt() to frameShort
-    }
-
-    private fun bytesPerPixel(q: JpegQuality) = when (q) {
-        JpegQuality.HIGH -> 0.55
-        JpegQuality.NORMAL -> 0.32
-        JpegQuality.OLD -> 0.13
-    }
-
-    private const val RESERVE_BYTES = 200L * 1024 * 1024
 }

@@ -18,6 +18,8 @@ import com.vintagecam.filter.SceneAnalyzer
 import com.vintagecam.filter.StampColor
 import com.vintagecam.filter.ToneMatch
 import com.vintagecam.filter.VintageEngine
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -158,6 +160,22 @@ object PhotoDeveloper {
         scene: Scene = Scene.NONE,
     ): VintageCamera.Shot {
         val out = render(bitmap, look, stamp, tone, scene)
+        return store(context, out, look, jpegQuality, folder, prefix, taken)
+    }
+
+    /**
+     * Saves a [render]ed picture ([out], consumed) as a JPEG in the gallery and makes its
+     * thumbnail. Split from [develop] so the camera can encode one photo while it develops the next.
+     */
+    fun store(
+        context: Context,
+        out: Bitmap,
+        look: Look,
+        jpegQuality: Int,
+        folder: String,
+        prefix: String = "VC",
+        taken: LocalDateTime = LocalDateTime.now(),
+    ): VintageCamera.Shot {
         val w = out.width
         val h = out.height
         val uri = save(context, out, jpegQuality, folder, prefix, taken, describe(look))
@@ -261,27 +279,49 @@ object PhotoDeveloper {
     }.getOrNull()
 
     /**
-     * Writes the capture time into the finished JPEG. Google Photos and backups sort by EXIF, not
-     * by MediaStore, so without it a shot (or an imported old photo) lands on the wrong day.
-     * The picture is already upright, so the orientation tag stays "normal".
+     * The EXIF block of the finished JPEG, as an APP1 segment ([JpegExif.app1]). Google Photos and
+     * backups sort by EXIF, not by MediaStore, so without the capture time a shot (or an imported
+     * old photo) lands on the wrong day. The picture is already upright, so the orientation tag
+     * stays "normal". ExifInterface only writes into files, so it fills in the block of a tiny
+     * stand-in JPEG, which goes into the real one as that is written: the photo itself is never
+     * read back or written twice.
      */
-    private fun writeExif(context: Context, uri: Uri, taken: LocalDateTime, w: Int, h: Int, description: String?) {
+    private fun exifSegment(context: Context, taken: LocalDateTime, w: Int, h: Int, description: String?): ByteArray {
         val stamp = taken.format(EXIF_TIME)
-        context.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-            val exif = ExifInterface(pfd.fileDescriptor)
+        val tmp = File.createTempFile("exif", ".jpg", context.cacheDir)
+        try {
+            val tiny = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            tmp.outputStream().use { check(tiny.compress(Bitmap.CompressFormat.JPEG, 50, it)) }
+            tiny.recycle()
+            val exif = ExifInterface(tmp)
             exif.setAttribute(ExifInterface.TAG_DATETIME_ORIGINAL, stamp)
             exif.setAttribute(ExifInterface.TAG_DATETIME_DIGITIZED, stamp)
             exif.setAttribute(ExifInterface.TAG_DATETIME, stamp)
             exif.setAttribute(ExifInterface.TAG_SOFTWARE, "Vintage Cam")
             if (description != null) exif.setAttribute(ExifInterface.TAG_IMAGE_DESCRIPTION, description)
             exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+            // the stand-in's own size was read from its header: the photo's goes in instead
+            exif.setAttribute(ExifInterface.TAG_IMAGE_WIDTH, w.toString())
+            exif.setAttribute(ExifInterface.TAG_IMAGE_LENGTH, h.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_X_DIMENSION, w.toString())
             exif.setAttribute(ExifInterface.TAG_PIXEL_Y_DIMENSION, h.toString())
             exif.saveAttributes()
+            return JpegExif.app1(tmp.readBytes()) ?: error("no EXIF block written")
+        } finally {
+            tmp.delete()
         }
     }
 
-    /** [folder] is a MediaStore relative path such as "DCIM/Camera". */
+    /** A ByteArrayOutputStream whose bytes can be read without copying them. */
+    private class JpegBuffer(size: Int) : ByteArrayOutputStream(size) {
+        val bytes: ByteArray get() = buf
+        val length: Int get() = count
+    }
+
+    /**
+     * Encodes [bmp] and saves it in the gallery; [folder] is a MediaStore relative path such as
+     * "DCIM/Camera".
+     */
     private fun save(
         context: Context,
         bmp: Bitmap,
@@ -291,6 +331,16 @@ object PhotoDeveloper {
         taken: LocalDateTime,
         description: String?,
     ): Uri {
+        // Encoded into memory, sized for a grainy high-quality JPEG so the buffer rarely grows,
+        // then written in one piece: the gallery's storage is slow to write in small pieces (as
+        // the encoder writes), and adding EXIF to a saved file reads and writes it all again.
+        val jpeg = JpegBuffer(bmp.width * bmp.height * 3 / 4 + 64 * 1024)
+        check(bmp.compress(Bitmap.CompressFormat.JPEG, quality, jpeg)) { "JPEG encode failed" }
+        // A missing EXIF block must not lose the photo: it is saved either way.
+        val exif = runCatching { exifSegment(context, taken, bmp.width, bmp.height, description) }
+            .onFailure { Log.w(TAG, "EXIF not written", it) }
+            .getOrNull()
+
         val name = prefix + "_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date()) + ".jpg"
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
@@ -305,11 +355,8 @@ object PhotoDeveloper {
         try {
             resolver.openOutputStream(uri).use { os ->
                 requireNotNull(os) { "Cannot open output stream" }
-                check(bmp.compress(Bitmap.CompressFormat.JPEG, quality, os)) { "JPEG encode failed" }
+                JpegExif.writeWith(jpeg.bytes, jpeg.length, exif, os)
             }
-            // A missing EXIF block must not lose the photo: it is saved either way.
-            runCatching { writeExif(context, uri, taken, bmp.width, bmp.height, description) }
-                .onFailure { Log.w(TAG, "EXIF not written", it) }
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
