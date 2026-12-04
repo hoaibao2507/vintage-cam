@@ -711,6 +711,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform1f(u("uCorner"), cornerRadiusPx * surfaceScale)
             GLES20.glUniform1f(u("uVignette"), lk.vignetteAmount())
             GLES20.glUniform1f(u("uGrain"), lk.grainAmount(longSide))
+            GLES20.glUniform1f(u("uGrainEven"), p.grainEven)
             GLES20.glUniform1f(u("uChroma"), lk.chromaAmount(longSide))
             GLES20.glUniform2f(u("uViewSize"), viewW.toFloat(), viewH.toFloat())
             frame = (frame + 1) % 997
@@ -1138,6 +1139,7 @@ uniform vec3 uBg;
 uniform float uCorner;
 uniform float uVignette;
 uniform float uGrain;
+uniform float uGrainEven;
 uniform float uChroma;
 uniform vec2 uViewSize;
 uniform float uSeed;
@@ -1353,7 +1355,7 @@ void main() {
         // film grain: smooth value noise on a lattice of clump-sized cells (as VintageEngine)
         float g = uGrainCell > 1.2 ? valueNoise(vUv * uViewSize / uGrainCell, uSeed) * 1.35
                                    : hash(p) + hash(p + 17.3) - 1.0;
-        float n = g * uGrain * (0.45 + shadow);
+        float n = g * uGrain * (0.45 + mix(shadow, 0.5, uGrainEven));
         col += n;
         if (uChroma > 0.0) {
             float u3;

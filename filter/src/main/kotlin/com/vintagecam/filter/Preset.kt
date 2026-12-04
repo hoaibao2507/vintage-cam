@@ -45,6 +45,12 @@ class Preset(
      * sensor noise; 2–3 = film grain you can see when the photo fills the phone screen.
      */
     val grainSize: Float = 1f,
+    /**
+     * How evenly the grain covers the tones, 0..1. 0 = mostly in the shadows (a CCD's noise floor:
+     * strongest in the dark, faint in bright areas); 1 = the same everywhere, the visible texture
+     * of an unprocessed (RAW-like) file even on skies and walls.
+     */
+    val grainEven: Float = 0f,
     /** Colour noise amplitude in the shadows (typical CCD blotches). */
     val chromaNoise: Float = 0f,
     /** Highlight glow (bloom / blooming CCD wells). */
@@ -565,7 +571,53 @@ object Presets {
         aberration = 0.0005f,
     )
 
-    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, MONO)
+    /**
+     * A bright everyday digicam file straight off the card: high-key exposure, low contrast with
+     * blacks lifted into a murky cool teal, slightly cool clean whites, restrained colour with
+     * natural, light peach skin, crisp in-camera sharpening (a fine halo on hair) and a fine
+     * noise that covers every tone, bright walls included, like an unprocessed file.
+     */
+    val DIGI = Preset(
+        id = "digi", name = "DIGI",
+        exposure = 1.08f,
+        wb = floatArrayOf(0.98f, 1.0f, 1.02f),
+        mixer = floatArrayOf(
+            1.02f, -0.01f, -0.01f,
+            -0.01f, 1.02f, -0.01f,
+            -0.01f, 0.03f, 0.98f,
+        ),
+        hues = HueTune(
+            red = HueBand(sat = -0.04f),
+            // light, even skin: no flush, no orange
+            orange = HueBand(sat = -0.03f, lum = 0.02f),
+            yellow = HueBand(sat = -0.08f),
+            green = HueBand(hue = 4f, sat = -0.06f),
+            aqua = HueBand(sat = 0.06f),
+            blue = HueBand(hue = -3f, sat = 0.02f, lum = -0.03f),
+        ),
+        contrast = 0.14f,
+        // < 1 lifts the mid-tones: the bright, airy exposure
+        gamma = 0.90f,
+        whitePoint = 0.97f,
+        blackLift = 0.06f,
+        saturation = 0.94f,
+        // murky teal in the lifted blacks, a cool clean white
+        shadowTint = floatArrayOf(-0.014f, 0.010f, 0.010f),
+        highlightTint = floatArrayOf(-0.004f, 0.002f, 0.006f),
+        vignette = 0.06f,
+        grain = 0.050f,
+        grainEven = 0.70f,
+        chromaNoise = 0.030f,
+        bloom = 0.16f,
+        bloomThreshold = 0.80f,
+        // crisp, visibly sharpened detail with a little extra bite
+        softness = 0.26f,
+        microContrast = 1.05f,
+        edgeSoftness = 0.10f,
+        aberration = 0.0007f,
+    )
+
+    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, DIGI, MONO)
 
     fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
 

@@ -80,6 +80,7 @@ object VintageEngine {
             bloomTint = look.preset.bloomTint,
             grain = look.grainAmount(longSide),
             grainCell = look.grainCell(longSide),
+            grainEven = look.preset.grainEven,
             chroma = look.chromaAmount(longSide),
             chromaCell = look.chromaCell(longSide),
         )
@@ -88,7 +89,7 @@ object VintageEngine {
 
     private class Finish(
         val vignette: Float, val bloom: Float, val bloomTint: FloatArray, val grain: Float, val grainCell: Float,
-        val chroma: Float, val chromaCell: Float,
+        val grainEven: Float, val chroma: Float, val chromaCell: Float,
     )
 
     internal inline fun forRows(n: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
@@ -237,6 +238,7 @@ object VintageEngine {
         val bloomG = bloom * f.bloomTint[1]
         val bloomB = bloom * f.bloomTint[2]
         val grain = f.grain
+        val even = f.grainEven
         val chroma = f.chroma
         // grain clumps bigger than a pixel: smooth value noise on a lattice of that size
         val clumped = f.grainCell > CLUMP_MIN
@@ -285,7 +287,8 @@ object VintageEngine {
                     }
                     val l = 0.299f * r + 0.587f * g + 0.114f * b
                     val shadow = 1f - l
-                    val n = v * grain * (0.45f + shadow)
+                    // weighted toward the shadows, or (grainEven) the mid-grey weight everywhere
+                    val n = v * grain * (0.45f + shadow + (0.5f - shadow) * even)
                     r += n; g += n; b += n
                     if (chroma > 0f) {
                         val u3: Float
