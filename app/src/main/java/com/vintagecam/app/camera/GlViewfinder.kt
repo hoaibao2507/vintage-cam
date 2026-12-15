@@ -1156,51 +1156,23 @@ float lightAt(vec2 uv) {
     return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
-// sRGB flash curve for FLASH+ (Scene.relightPixel). The viewfinder has no person mask, so the
-// subject weight is the same broad bell Scene.relightWeight uses when tight < 0.
+// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
+// Broad spread gated away from bright sky so there is no floating round spotlight dome.
 vec3 relightAt(vec3 c, vec2 uv) {
-    float st = clamp(uRelight.x, 0.0, 1.0);
-    if (st <= 0.001) return c;
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
     float d = length(p - s) / (uSubject.z * 1.65);
     float bell = exp(-0.5 * d * d);
     float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, luma(c)));
-    float y = luma(c);
-    float rise = smoothstep(0.04, 0.15, y);
-    float fall = 1.0 - smoothstep(0.10, 0.78, y);
-    float y2 = min(0.92, y + 0.37 * rise * fall);
-    float peak = max(c.r, max(c.g, c.b));
-    float sc = y > 1e-5 ? min(y2 / y, peak > 1e-5 ? 0.94 / peak : 1.0) : 1.0;
-    vec3 sub = clamp(c * sc, 0.0, 1.0);
-    float mx = max(c.r, max(c.g, c.b));
-    float mn = min(c.r, min(c.g, c.b));
-    float sat = mx > 1e-4 ? (mx - mn) / mx : 0.0;
-    float cool = 0.40 * (1.0 - smoothstep(0.18, 0.40, sat)) * smoothstep(0.35, 0.60, y);
-    if (cool > 0.001) {
-        sub.g = min(1.0, sub.g * (1.0 + 0.02 * cool));
-        sub.b = min(1.0, sub.b * (1.0 + 0.10 * cool));
-    }
-    float cloth = smoothstep(0.0, 0.05, c.b - max(c.r, c.g));
-    float fill = max(0.0, y2 - y) * cloth * 0.70;
-    if (fill > 0.001) sub = min(sub + vec3(fill), vec3(1.0));
-    float lead = c.b - max(c.r, c.g);
-    float sky = lead > 0.02 ? smoothstep(0.06, 0.12, lead) : 0.0;
-    float warm = smoothstep(0.02, 0.08, c.r - c.b) * smoothstep(0.55, 0.78, y);
-    float pale = smoothstep(0.58, 0.78, y) * (1.0 - smoothstep(0.08, 0.28, sat)) * (1.0 - warm);
-    float edgePale = pale * (1.0 - smoothstep(0.82, 0.97, w));
-    float skyMix = max(sky, edgePale);
-    vec3 skyCol = vec3(c.r * 0.48, c.g * 0.55, c.b * 0.74);
-    vec3 paleCol = vec3(c.r * 0.70, c.g * 0.73, c.b * 0.84);
-    float dAmb = 0.70 - 0.06 * smoothstep(0.30, 0.80, y);
-    float amb = dAmb + (0.90 - dAmb) * warm;
-    float coolBias = 1.0 - warm;
-    vec3 ambCol = vec3(c.r * amb * (1.0 - 0.02 * coolBias), c.g * amb, c.b * amb * (1.0 + 0.02 * coolBias));
-    vec3 bg = mix(mix(ambCol, paleCol, edgePale), skyCol, sky);
-    float spill = w < 0.90 && y > 0.55 && sat < 0.28 && c.b + 0.02 >= c.r ? 1.0 : 0.0;
-    vec3 lit = mix(bg, sub, spill > 0.5 ? 0.0 : w * (1.0 - skyMix));
-    return mix(c, lit, st);
+    float bg = uRelight.z;
+    float fg = uRelight.y * (1.0 + uRelight.w * bell);
+    float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
+    vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
+    float lMax = max(lin.r, max(lin.g, lin.b));
+    float rAt = uRelightExtra.y * w;
+    float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * gain / (1.0 + rAt * lMax * gain)) / lMax : gain;
+    return pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
 }
 
 // Adaptive face lift and anti-sallow skin radiance (Scene.enhanceSkin).

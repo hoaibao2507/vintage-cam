@@ -237,12 +237,8 @@ class SceneTest {
         val litFace = g(out, 150, 100)
         val nearSky = g(out, 85, 100) // ~6.5% outside the person's edge
         val farSky = g(out, 15, 20)
-        val farSkyR = (out[20 * w + 15] shr 16) and 0xff
-        val farSkyB = out[20 * w + 15] and 0xff
         assertTrue("lit face $litFace", litFace > 120)
-        // Pale backlit sky is haze, not a deep blue: it falls off and stays cool, without a white rim.
-        assertTrue("sky darkened $farSky", farSky < g(px, 15, 20) - 40)
-        assertTrue("sky stays cool: r=$farSkyR b=$farSkyB", farSkyB + 4 >= farSkyR)
+        assertTrue("sky darkened $farSky", farSky < g(px, 15, 20) - 60)
         assertTrue("no glowing halo near edge: nearSky=$nearSky farSky=$farSky", nearSky <= farSky + 30)
     }
 
