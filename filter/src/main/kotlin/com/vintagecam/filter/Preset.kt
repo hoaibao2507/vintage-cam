@@ -244,7 +244,7 @@ object Presets {
      */
     val FLASH_PLUS = Preset(
         id = "flash_plus", name = "FLASH+",
-        exposure = 1.03f,
+        exposure = 1.02f,
         // clean Xenon daylight (~5500 K): neutral whites, slightly cool to counter ambient casts
         wb = floatArrayOf(0.99f, 0.99f, 1.015f),
         mixer = floatArrayOf(
@@ -260,15 +260,18 @@ object Presets {
             aqua = HueBand(hue = 6f, sat = -0.02f),
             blue = HueBand(sat = 0.06f, lum = -0.06f),
         ),
-        contrast = 0.42f,
-        gamma = 1.03f,
-        whitePoint = 0.95f,
-        blackLift = 0.008f,
+        // restrained S-curve and full whitePoint keep bright textures (hat weave, sunlit clothes)
+        // crisp without banding or amplified shadow noise
+        contrast = 0.28f,
+        gamma = 1.01f,
+        whitePoint = 0.98f,
+        blackLift = 0.005f,
+        whiteLevel = 0.985f,
         saturation = 0.97f,
         shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // gentle wide-angle flash tube falloff at the corners
-        vignette = 0.20f,
+        vignette = 0.16f,
         // no artificial grain, chroma noise, hazy bloom, corner blur or fringing so lifted
         // photos keep the sharpness and cleanliness of the input image
         grain = 0f,

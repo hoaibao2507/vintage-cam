@@ -27,11 +27,11 @@ class SubjectMask(val w: Int, val h: Int, val data: FloatArray) {
         a
     }
 
-    /** The mask feathered by ~1.5 % of the short side: smooth edges without a sky halo. */
+    /** The mask feathered by ~1 % of the short side: smooth edges without a wide sky halo. */
     private val feathered: FloatArray by lazy {
         var a = data.copyOf(w * h)
-        val r = max(1, min(w, h) / 64)
-        repeat(2) { a = boxBlur(boxBlur(a, w, h, r, horizontal = true), w, h, r, horizontal = false) }
+        val r = max(1, min(w, h) / 96)
+        a = boxBlur(boxBlur(a, w, h, r, horizontal = true), w, h, r, horizontal = false)
         a
     }
 
@@ -136,6 +136,8 @@ class Scene(
     val relightRoll: Float = 0f,
     /** When no person mask exists, suppresses relight on bright sky/highlights (0..1). */
     val relightSkyGuard: Float = 0f,
+    /** Outdoor daylight sky transition blend for masked photos (prevents sharp sky cutout halos). */
+    val relightSkyBlend: Float = 0f,
     /** Adaptive face/shadow-skin brightness lift, 0..~1.35 (0 = off). */
     val skinLift: Float = 0f,
     /** Radiant, anti-sallow skin tone balancing, 0..1 (0 = off). */
@@ -168,11 +170,11 @@ class Scene(
          */
         const val REACH = 1.5f
 
-        /** Broad flash falloff width for natural non-spotlight illumination. */
-        const val RELIGHT_REACH = 1.65f
+        /** Broad vertically-elongated flash falloff width so full standing subjects stay lit. */
+        const val RELIGHT_REACH = 1.85f
 
         /** Gentle central flash sheen at full relight strength. */
-        const val RELIGHT_HOT = 0.18f
+        const val RELIGHT_HOT = 0.08f
 
         /** Target subject brightness in linear light (~0.72 sRGB) for natural fill-flash metering. */
         const val TARGET_SUBJ_LIN = 0.52f
@@ -207,33 +209,32 @@ class Scene(
             return Math.pow(v.toDouble(), INV_GAMMA).toFloat()
         }
 
-        /** Radial bell around the flash aim point for [FLASH_PLUS], 0..1. */
+        /** Vertically-elongated bell around the flash aim point for [FLASH_PLUS], 0..1. */
         fun relightBell(px: Float, py: Float, sx: Float, sy: Float, r: Float): Float {
             val dx = px - sx
-            val dy = py - sy
+            val dy = (py - sy) * 0.58f
             val d = sqrt(dx * dx + dy * dy) / (r * RELIGHT_REACH)
             return exp(-0.5f * d * d)
         }
 
         /**
-         * Linear-light multiplier for [FLASH_PLUS] at a point with radial [bell] and subject weight [w]
-         * (from [SubjectMask.tight], or [bell] when there is no mask). Blended in stop (log) space
-         * so the boundary never develops a bright skirt when [subjGain] is large.
-         */
-        /**
          * Natural relight subject weight at a point:
          * - With a person mask ([tight], [near] >= 0): hugs the person and lets dark/midtone
-         *   surroundings beside them catch soft bounce light, while blocking bright sky halos.
+         *   surroundings beside them catch soft bounce light, while smoothly fading bright outdoor
+         *   skies along [bell] so hat/arm outlines never develop cutout halos.
          * - Without a mask ([tight] < 0): uses a broad spread gated away from bright sky so there
          *   is no round spotlight dome floating in the sky.
          * GlViewfinder.FRAGMENT_SHADER `relightAt` computes the unmasked path the same way.
          */
         fun relightWeight(
-            bell: Float, lumaIn: Float, tight: Float, near: Float, skyGuard: Float,
+            bell: Float, lumaIn: Float, tight: Float, near: Float, skyGuard: Float, skyBlend: Float = 0f,
         ): Float {
             if (tight >= 0f) {
                 val spillGate = 1f - smoothstep(0.32f, 0.58f, lumaIn)
-                return max(tight, near * 0.55f * spillGate)
+                val maskW = max(tight, near * 0.55f * spillGate)
+                if (skyBlend <= 0f) return maskW
+                val skyArea = smoothstep(0.44f, 0.64f, lumaIn)
+                return max(maskW, bell * skyBlend * skyArea)
             }
             val gate = 1f - skyGuard * smoothstep(0.62f, 0.86f, lumaIn)
             return bell * gate
@@ -254,8 +255,8 @@ class Scene(
         }
 
         /**
-         * Applies scalar linear-space flash relighting with highlight rolloff [roll] (preserves
-         * bright clothes/highlights while lifting shadowed skin strongly) and writes sRGB into [out].
+         * Applies scalar linear-space flash relighting with gentle shadow-toe fill (lifts deep
+         * shadowed hands/lower arms cleanly) and highlight rolloff [roll], writing sRGB into [out].
          */
         fun relightPixel(
             lr0: Float, lg0: Float, lb0: Float,
@@ -267,11 +268,13 @@ class Scene(
             val lg = max(lg0 - vSub, 0f)
             val lb = max(lb0 - vSub, 0f)
             val lMax = max(lr, max(lg, lb))
+            val shadowToeBoost = 1f + 0.50f * tight * (1f - smoothstep(0.015f, 0.085f, lMax))
+            val effInGain = gain * shadowToeBoost
             val rAt = roll * tight
             val effGain = if (rAt > 0f && lMax > 1e-5f) {
-                val topIn = lMax * gain
+                val topIn = lMax * effInGain
                 (topIn / (1f + rAt * topIn)) / lMax
-            } else gain
+            } else effInGain
             out[0] = toSrgb(lr * effGain)
             out[1] = toSrgb(lg * effGain)
             out[2] = toSrgb(lb * effGain)
@@ -457,6 +460,7 @@ object SceneAnalyzer {
         var veil = 0f
         var roll = 0f
         var skyGuard = 0f
+        var skyBlend = 0f
 
         if (relight > 0f) {
             val meterHist = IntArray(METER_BINS)
@@ -507,24 +511,24 @@ object SceneAnalyzer {
 
             val bgSrgb = if (nBg > 0) percentile256(bgHist, nBg, 0.65f) else 0.35f
             val bgLin = Scene.toLinear(bgSrgb)
-            // Natural fill-flash balance: dim indoor/night rooms stay moody dark, while bright
-            // outdoor skies soften into deeper rich daylight rather than fake charcoal night.
+            // Natural fill-flash balance: dim indoor/night rooms stay moody dark, outdoor daylight
+            // skies stay rich without harsh cutouts, and overexposed white skies still tone down.
             val targetBgLin = (0.004f + 0.34f * bgLin).coerceAtMost(0.26f)
-            val rawBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.26f, 0.48f)
-
-            val subjMinSrgb = if (nSubj > 0) percentile256(subjLumaHist, nSubj, 0.05f) else 0f
-            val subjMinLin = Scene.toLinear(subjMinSrgb)
-            val rawVeil = if (rawSubjGain > 2.5f && subjMinLin > 0.0015f) {
-                ((subjMinLin - 0.001f) * 0.35f).coerceIn(0f, 0.0025f)
-            } else 0f
+            val baseBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.26f, 0.48f)
+            val outdoor = Scene.smoothstep(0.08f, 0.24f, bgLin) *
+                (1f - 0.80f * Scene.smoothstep(0.45f, 0.72f, bgLin))
+            val rawBgGain = baseBgGain + (0.64f - baseBgGain) * outdoor
 
             subjGain = Math.pow(rawSubjGain.toDouble(), relight.toDouble()).toFloat()
             bgGain = Math.pow(rawBgGain.toDouble(), relight.toDouble()).toFloat()
             hotGain = Scene.RELIGHT_HOT * relight
-            veil = rawVeil * relight
-            roll = ((subjGain - 1.4f) * 0.10f).coerceIn(0f, 0.55f) * relight
+            veil = 0f
+            roll = ((subjGain - 1.4f) * 0.08f).coerceIn(0f, 0.42f) * relight
             skyGuard = if (person == null && subjLin < 0.14f && bgLin > subjLin * 2.0f) {
                 Scene.smoothstep(0.20f, 0.45f, bgLin) * relight
+            } else 0f
+            skyBlend = if (person != null) {
+                Scene.smoothstep(0.10f, 0.28f, bgLin) * (1f - Scene.smoothstep(0.55f, 0.80f, bgLin)) * relight
             } else 0f
         }
 
@@ -612,7 +616,7 @@ object SceneAnalyzer {
                 if (relight > 0f) {
                     val lumaIn = 0.299f * r + 0.587f * g + 0.114f * b
                     val wRelight = Scene.relightWeight(
-                        bell, lumaIn, person?.tight(u, v) ?: -1f, person?.near(u, v) ?: -1f, skyGuard,
+                        bell, lumaIn, person?.tight(u, v) ?: -1f, person?.near(u, v) ?: -1f, skyGuard, skyBlend,
                     )
                     val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
                     Scene.relightPixel(
@@ -649,7 +653,7 @@ object SceneAnalyzer {
         val topSkin = if (nSkin > 0 && nSkin >= nAll / 200) percentile(skin, nSkin, TOP_SKIN) else 0f
         val topSubj = if (subjHi != null && nSubjHi > 0) percentile(subjHi, nSubjHi, TOP_RELIGHT_SUBJECT) else 0f
         val top = max(topSkin, topSubj)
-        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, roll, skyGuard, skinLift, skinFresh)
+        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, roll, skyGuard, skyBlend, skinLift, skinFresh)
     }
 
     /**
@@ -661,7 +665,7 @@ object SceneAnalyzer {
         else fit(
             look, top, scene.flash, scene.subjectX, scene.subjectY, scene.subjectR, scene.mask,
             scene.relight, scene.relightSubj, scene.relightBg, scene.relightHot, scene.relightVeil,
-            scene.relightRoll, scene.relightSkyGuard, scene.skinLift, scene.skinFresh,
+            scene.relightRoll, scene.relightSkyGuard, scene.relightSkyBlend, scene.skinLift, scene.skinFresh,
         )
 
     /** Eases [fresh] from [prev] over viewfinder frames so brightness and shoulder don't pump. */
@@ -673,18 +677,19 @@ object SceneAnalyzer {
         val veil = prev.relightVeil + (fresh.relightVeil - prev.relightVeil) * alpha
         val roll = prev.relightRoll + (fresh.relightRoll - prev.relightRoll) * alpha
         val skyG = prev.relightSkyGuard + (fresh.relightSkyGuard - prev.relightSkyGuard) * alpha
+        val skyB = prev.relightSkyBlend + (fresh.relightSkyBlend - prev.relightSkyBlend) * alpha
         val lift = prev.skinLift + (fresh.skinLift - prev.skinLift) * alpha
         val sf = prev.skinFresh + (fresh.skinFresh - prev.skinFresh) * alpha
         return fit(
             look, top, fresh.flash, fresh.subjectX, fresh.subjectY, fresh.subjectR, fresh.mask,
-            fresh.relight, subj, bg, fresh.relightHot, veil, roll, skyG, lift, sf,
+            fresh.relight, subj, bg, fresh.relightHot, veil, roll, skyG, skyB, lift, sf,
         )
     }
 
     private fun fit(
         look: Look, top: Float, flash: Float, sx: Float, sy: Float, sr: Float, mask: SubjectMask?,
         relight: Float = 0f, relightSubj: Float = 1f, relightBg: Float = 1f, relightHot: Float = 0f, relightVeil: Float = 0f,
-        relightRoll: Float = 0f, relightSkyGuard: Float = 0f, skinLift: Float = 0f, skinFresh: Float = 0f,
+        relightRoll: Float = 0f, relightSkyGuard: Float = 0f, relightSkyBlend: Float = 0f, skinLift: Float = 0f, skinFresh: Float = 0f,
     ): Scene {
         // where this look clips; without the look (intensity 0) nothing clips below white
         val clip = 1f + (look.preset.clipLevel - 1f) * look.intensity
@@ -702,7 +707,7 @@ object SceneAnalyzer {
             flash = flash, subjectX = sx, subjectY = sy, subjectR = sr, mask = mask, top = top,
             relight = relight, relightSubj = relightSubj, relightBg = relightBg, relightHot = relightHot,
             relightVeil = relightVeil, relightRoll = relightRoll, relightSkyGuard = relightSkyGuard,
-            skinLift = skinLift, skinFresh = skinFresh,
+            relightSkyBlend = relightSkyBlend, skinLift = skinLift, skinFresh = skinFresh,
         )
     }
 

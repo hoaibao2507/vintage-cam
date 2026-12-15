@@ -429,6 +429,31 @@ class SceneTest {
     }
 
     @Test
+    fun flashPlusIlluminatesLowerBodyAndDeepShadowedHandsEvenly() {
+        val w = 240; val h = 320
+        // Bright outdoor sky at top, standing person from y=0.35 down to y=0.98 with darker hand at y=0.88
+        val px = flat(w, h, rgb(0.58f, 0.70f, 0.82f))
+        val upperSkin = rgb(0.28f, 0.21f, 0.17f)
+        val lowerHand = rgb(0.18f, 0.13f, 0.11f)
+        for (y in 110 until 315) for (x in 80 until 160) {
+            px[y * w + x] = if (y >= 250) lowerHand else upperSkin
+        }
+        val mask = SubjectMask(24, 32, FloatArray(24 * 32) { i ->
+            val mx = i % 24; val my = i / 24
+            if (mx in 8..15 && my in 11..31) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, vignette = false)
+        val sc = SceneAnalyzer.analyze(px, w, h, look, mask)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = sc)
+        fun g(x: Int, y: Int) = (out[y * w + x] shr 8) and 0xff
+        val upperG = g(120, 150)
+        val lowerG = g(120, 280)
+        assertTrue("upper skin lit: $upperG", upperG > 110)
+        assertTrue("lower hand/body lit cleanly: $lowerG (upper=$upperG)", lowerG >= 95 && upperG - lowerG < 60)
+    }
+
+    @Test
     fun toLinearLutMatchesExactPow() {
         for (i in 0..1000) {
             val v = i / 1000f

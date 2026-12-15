@@ -141,6 +141,7 @@ object VintageEngine {
         val veil = s.relightVeil
         val roll = s.relightRoll
         val skyGuard = s.relightSkyGuard
+        val skyBlend = s.relightSkyBlend
         val skinLift = s.skinLift
         val skinFresh = s.skinFresh
         val mask = s.mask
@@ -166,7 +167,7 @@ object VintageEngine {
                     bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
                     val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
                     val wRelight = Scene.relightWeight(
-                        bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard,
+                        bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard, skyBlend,
                     )
                     val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
                     if (denoise != null && gain > 1.05f) {

@@ -1157,12 +1157,14 @@ float lightAt(vec2 uv) {
 }
 
 // Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
-// Broad spread gated away from bright sky so there is no floating round spotlight dome.
+// Broad vertically-elongated spread gated away from bright sky so there is no round spotlight dome.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / (uSubject.z * 1.65);
+    vec2 dv = p - s;
+    dv.y *= 0.58;
+    float d = length(dv) / (uSubject.z * 1.85);
     float bell = exp(-0.5 * d * d);
     float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, luma(c)));
     float bg = uRelight.z;
@@ -1170,8 +1172,10 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
     vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
     float lMax = max(lin.r, max(lin.g, lin.b));
+    float shadowToeBoost = 1.0 + 0.50 * w * (1.0 - smoothstep(0.015, 0.085, lMax));
+    float effInGain = gain * shadowToeBoost;
     float rAt = uRelightExtra.y * w;
-    float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * gain / (1.0 + rAt * lMax * gain)) / lMax : gain;
+    float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * effInGain / (1.0 + rAt * lMax * effInGain)) / lMax : effInGain;
     return pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
 }
 

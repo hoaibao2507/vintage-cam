@@ -100,8 +100,9 @@ class SubjectFinder {
     }
 
     /**
-     * If [src] is dark overall or has many dark shadow pixels (typical of backlit portraits),
-     * returns a shadow-lifted copy so ML Kit can see the person clearly; otherwise null.
+     * If [src] is dark overall, has many dark shadows, or is a high-contrast backlit portrait
+     * (bright sky alongside shadowed subject), returns a shadow-lifted copy so ML Kit can see
+     * the entire person (including lower arms and dark clothing) cleanly; otherwise null.
      */
     private fun liftDarkForSegmentation(src: Bitmap): Bitmap? {
         val w = src.width
@@ -110,19 +111,23 @@ class SubjectFinder {
         src.getPixels(px, 0, w, 0, 0, w, h)
         var sum = 0.0
         var dark = 0
+        var bright = 0
         var count = 0
         var i = 0
         while (i < px.size) {
             val c = px[i]
             val l = (77 * ((c shr 16) and 0xff) + 150 * ((c shr 8) and 0xff) + 29 * (c and 0xff)) shr 8
             sum += l
-            if (l < 64) dark++
+            if (l < 72) dark++
+            if (l > 165) bright++
             count++
             i += 4
         }
         val mean = sum / max(1, count) / 255.0
         val darkShare = dark.toDouble() / max(1, count)
-        if (mean >= 0.34 && darkShare <= 0.35) return null
+        val brightShare = bright.toDouble() / max(1, count)
+        val isBacklit = darkShare >= 0.16 && brightShare >= 0.25
+        if (mean >= 0.34 && darkShare <= 0.35 && !isBacklit) return null
         val lut = IntArray(256) { v ->
             val x = v / 255f
             val y = (4.0f * x) / (1.0f + 3.0f * x)
@@ -149,7 +154,7 @@ class SubjectFinder {
     companion object {
         private const val TAG = "SubjectFinder"
         private const val INPUT_SIDE = 384
-        private const val TIMEOUT_S = 3L
+        private const val TIMEOUT_S = 12L
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {
