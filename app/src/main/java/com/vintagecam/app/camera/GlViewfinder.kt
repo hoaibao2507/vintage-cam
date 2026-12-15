@@ -1162,9 +1162,9 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / (uSubject.z * 1.65);
+    float d = length(p - s) / (uSubject.z * 1.95);
     float bell = exp(-0.5 * d * d);
-    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.55, 0.78, luma(c)));
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.46, 0.84, luma(c)));
     float bg = uRelight.z;
     float fg = uRelight.y * (1.0 + uRelight.w * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
@@ -1175,7 +1175,8 @@ vec3 relightAt(vec3 c, vec2 uv) {
     vec3 outC = pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
     if (uRelightExtra.x > 0.0 && w > 0.001) {
         float l = luma(outC);
-        outC *= 1.0 + uRelightExtra.x * w * (1.0 - smoothstep(0.28, 0.72, l)) * smoothstep(0.03, 0.11, l);
+        float oneMinusL = max(0.0, 1.0 - l);
+        outC *= 1.0 + uRelightExtra.x * w * oneMinusL * oneMinusL * smoothstep(0.04, 0.14, l);
     }
     return outC;
 }

@@ -54,8 +54,8 @@ class SubjectFinder {
         val lifted = liftDarkForSegmentation(small, force = false)
         try {
             var best = bestAcrossOrientations(lifted)
-            // If a bright sky hid a dark/hat-shadowed person, retry with forced shadow lift.
-            if (score(best) < MIN_CONFIDENT && lifted === small) {
+            // If a bright sky hid a dark/hat-shadowed person or limb, retry with forced shadow lift.
+            if (score(best) < RETRY_CONFIDENT && lifted === small) {
                 val forced = liftDarkForSegmentation(small, force = true)
                 try {
                     val alt = bestAcrossOrientations(forced)
@@ -142,13 +142,13 @@ class SubjectFinder {
                 val c = px[i]
                 val l = (77 * ((c shr 16) and 0xff) + 150 * ((c shr 8) and 0xff) + 29 * (c and 0xff)) shr 8
                 sum += l
-                if (l < 64) dark++
+                if (l < 88) dark++
                 count++
                 i += 4
             }
             val mean = sum / max(1, count) / 255.0
             val darkShare = dark.toDouble() / max(1, count)
-            if (mean >= 0.36 && darkShare <= 0.25) return src
+            if (mean >= 0.48 && darkShare <= 0.15) return src
         }
         val lut = IntArray(256) { v ->
             val x = v / 255f
@@ -179,6 +179,7 @@ class SubjectFinder {
         private const val TIMEOUT_S = 3L
         private const val CLEAR_UPRIGHT = 0.16f
         private const val MIN_CONFIDENT = 0.06f
+        private const val RETRY_CONFIDENT = 0.22f
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {

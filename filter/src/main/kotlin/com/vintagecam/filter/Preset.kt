@@ -268,14 +268,15 @@ object Presets {
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // gentle wide-angle flash tube falloff at the corners
         vignette = 0.20f,
-        // restrained noise so lifted dark shadows stay clean
-        grain = 0.036f,
-        chromaNoise = 0.020f,
+        // no added film grain or chroma blotches so lifted shadows stay clean
+        grain = 0f,
+        chromaNoise = 0f,
         bloom = 0.22f,
         bloomThreshold = 0.78f,
-        softness = 0.36f,
-        edgeSoftness = 0.26f,
-        aberration = 0.0007f,
+        // preserve original image sharpness edge-to-edge without sharpening halos or corner blur
+        softness = Look.NEUTRAL_SOFTNESS,
+        edgeSoftness = 0f,
+        aberration = 0f,
         flashRelight = 1f,
     )
 

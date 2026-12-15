@@ -307,6 +307,50 @@ class SceneTest {
     }
 
     @Test
+    fun flashPlusKeepsOriginalSharpnessAndZeroGrain() {
+        val look = Look(Presets.FLASH_PLUS)
+        assertEquals(0f, look.softK, 1e-5f)
+        assertEquals(0f, look.softKEdge, 1e-5f)
+        assertEquals(0f, look.aberration, 1e-6f)
+        assertEquals(0f, look.microK, 1e-6f)
+        assertEquals(0f, look.grainAmount(2592), 1e-6f)
+        assertEquals(0f, look.chromaAmount(2592), 1e-6f)
+    }
+
+    @Test
+    fun flashPlusLiftsShadowedEyesAndLowerArmWithoutBlowingLitCheek() {
+        val w = 320; val h = 240
+        // Sideways backlit portrait: bright blue sky background, lit cheek/torso, shadowed under-hat eyes & lower arm
+        val px = flat(w, h, rgb(0.50f, 0.60f, 0.74f))
+        val litCheek = rgb(0.36f, 0.28f, 0.26f)
+        val darkEyes = rgb(0.19f, 0.16f, 0.16f)
+        val darkArm = rgb(0.25f, 0.17f, 0.14f)
+        for (y in 85 until 160) {
+            for (x in 25 until 145) px[y * w + x] = darkArm
+            for (x in 145 until 170) px[y * w + x] = litCheek
+            for (x in 170 until 195) px[y * w + x] = darkEyes
+        }
+        val mask = SubjectMask(64, 48, FloatArray(64 * 48) { i ->
+            val mx = i % 64; val my = i / 64
+            if (mx in 5..39 && my in 17..31) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun r(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 16) and 0xff
+        fun b(p: IntArray, x: Int, y: Int) = p[y * w + x] and 0xff
+        val outCheek = r(out, 155, 120)
+        val outEyes = r(out, 180, 120)
+        val outArm = r(out, 55, 120)
+        val outSkyB = b(out, 280, 120)
+        assertTrue("shadowed eyes lifted: $outEyes vs ${r(px, 180, 120)}", outEyes > r(px, 180, 120) + 100)
+        assertTrue("lower arm lifted: $outArm vs ${r(px, 55, 120)}", outArm > r(px, 55, 120) + 95)
+        assertTrue("lit cheek not clipped: $outCheek", outCheek in 190..248)
+        assertTrue("daylight blue sky stays vibrant: $outSkyB", outSkyB > 175)
+    }
+
+    @Test
     fun smartLookLiftsDarkSallowFaceWithoutTouchingScenery() {
         val w = 240; val h = 240
         // bright sky/landscape background with a dim, sallow face in the middle
