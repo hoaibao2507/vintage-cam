@@ -393,8 +393,9 @@ fun CameraScreen(
         }
     }
     LaunchedEffect(stamp) { cam.stamp = stamp }
-    LaunchedEffect(s.resolution, s.ratio, s.jpeg, s.saveTo) {
-        cam.output = VintageCamera.Output(s.resolution.longSide, s.ratio, s.jpeg.value, s.saveTo.relativePath)
+    LaunchedEffect(s.resolution, s.ratio, s.jpeg, s.saveTo, preset) {
+        val quality = if (preset.flashRelight > 0f) maxOf(s.jpeg.value, 98) else s.jpeg.value
+        cam.output = VintageCamera.Output(s.resolution.longSide, s.ratio, quality, s.saveTo.relativePath)
     }
     LaunchedEffect(s.flash) { cam.setFlash(s.flash) }
     LaunchedEffect(s.ev) { cam.setEv(s.ev) }

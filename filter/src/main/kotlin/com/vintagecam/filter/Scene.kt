@@ -180,11 +180,22 @@ class Scene(
         private const val GAMMA = 2.2
         private const val INV_GAMMA = 1.0 / 2.2
         private val LIN_8 = FloatArray(256) { Math.pow(it / 255.0, GAMMA).toFloat() }
+        private const val LIN_LUT_N = 4096
+        private val LIN_LUT = FloatArray(LIN_LUT_N + 1) { Math.pow(it.toDouble() / LIN_LUT_N, GAMMA).toFloat() }
         private const val SRGB_LUT_N = 4096
         private val SRGB_LUT = FloatArray(SRGB_LUT_N + 1) { Math.pow(it.toDouble() / SRGB_LUT_N, INV_GAMMA).toFloat() }
 
         fun toLinear8(v8: Int): Float = LIN_8[v8]
-        fun toLinear(v: Float): Float = if (v <= 0f) 0f else Math.pow(v.toDouble(), GAMMA).toFloat()
+        fun toLinear(v: Float): Float {
+            if (v <= 0f) return 0f
+            if (v <= 1f) {
+                val f = v * LIN_LUT_N
+                val i = f.toInt()
+                if (i >= LIN_LUT_N) return 1f
+                return LIN_LUT[i] + (LIN_LUT[i + 1] - LIN_LUT[i]) * (f - i)
+            }
+            return Math.pow(v.toDouble(), GAMMA).toFloat()
+        }
         fun toSrgb(v: Float): Float {
             if (v <= 0f) return 0f
             if (v <= 1f) {

@@ -239,7 +239,8 @@ object Presets {
     /**
      * Direct Xenon flash relighting for dark or backlit photos: turns an underexposed or
      * silhouette shot into a camera-flash frame, bringing the subject up to clean daylight flash
-     * exposure while pushing the ambient background into deep falloff.
+     * exposure while pushing the ambient background into deep falloff. Keeps original sharpness
+     * and cleanliness edge-to-edge (no artificial grain, bloom haze, corner blur or fringing).
      */
     val FLASH_PLUS = Preset(
         id = "flash_plus", name = "FLASH+",
@@ -268,14 +269,15 @@ object Presets {
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // gentle wide-angle flash tube falloff at the corners
         vignette = 0.20f,
-        // restrained noise so lifted dark shadows stay clean
-        grain = 0.036f,
-        chromaNoise = 0.020f,
-        bloom = 0.22f,
+        // no artificial grain, chroma noise, hazy bloom, corner blur or fringing so lifted
+        // photos keep the sharpness and cleanliness of the input image
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0f,
         bloomThreshold = 0.78f,
-        softness = 0.36f,
-        edgeSoftness = 0.26f,
-        aberration = 0.0007f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        edgeSoftness = 0f,
+        aberration = 0f,
         flashRelight = 1f,
     )
 

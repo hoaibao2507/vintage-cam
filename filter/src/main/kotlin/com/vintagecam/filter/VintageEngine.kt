@@ -55,8 +55,9 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
+        val denoise = if (scene.relight > 0f) ShadowDenoise.prepare(px, w, h, scene, parallel, big?.value) else null
         forRows(h, parallel) { y0, y1 ->
-            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene) else colorPass(px, w, y0, y1, look)
+            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise) else colorPass(px, w, y0, y1, look)
         }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
@@ -118,7 +119,9 @@ object VintageEngine {
      * [colorPass] with the scene's flash light and highlight shoulder in front of the LUT. Both
      * scale the colour as a whole (all channels by one factor), so hues stay put.
      */
-    private fun adaptiveColorPass(px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene) {
+    private fun adaptiveColorPass(
+        px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene, denoise: ShadowDenoise?,
+    ) {
         if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
             shoulderColorPass(px, w, y0, y1, look, s)
             return
@@ -166,10 +169,18 @@ object VintageEngine {
                         bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard,
                     )
                     val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
-                    Scene.relightPixel(
-                        Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                        gain, veil, wRelight, roll, tmp,
-                    )
+                    if (denoise != null && gain > 1.05f) {
+                        denoise.sample(x, y, gain, tmp)
+                        Scene.relightPixel(
+                            Scene.toLinear(tmp[0]), Scene.toLinear(tmp[1]), Scene.toLinear(tmp[2]),
+                            gain, veil, wRelight, roll, tmp,
+                        )
+                    } else {
+                        Scene.relightPixel(
+                            Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
+                            gain, veil, wRelight, roll, tmp,
+                        )
+                    }
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
                 } else if (flash > 0f) {
                     ri = r8 * INV255

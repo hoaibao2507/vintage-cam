@@ -364,6 +364,79 @@ class SceneTest {
         assertTrue("not clipped: sr=$sr", sr < 230)
     }
 
+    @Test
+    fun flashPlusPreservesOriginalSharpnessWithoutGrainOrHaze() {
+        val look = Look(Presets.FLASH_PLUS)
+        assertEquals(0f, look.softK, 1e-4f)
+        assertEquals(0f, look.softKEdge, 1e-4f)
+        assertEquals(0f, look.aberration, 0f)
+        assertEquals(0f, look.glowAmount(), 0f)
+        assertEquals(0f, look.grainAmount(VintageEngine.REFERENCE_SIZE), 0f)
+        assertEquals(0f, look.chromaAmount(VintageEngine.REFERENCE_SIZE), 0f)
+    }
+
+    @Test
+    fun shadowDenoiseCleansLiftedNoiseWhileKeepingSharpEdges() {
+        val w = 200; val h = 160
+        val rnd = java.util.Random(42)
+        // Left half: flat dark shadow with sensor/chroma noise. Right half: sharp vertical edge.
+        val px = IntArray(w * h) { i ->
+            val x = i % w
+            val baseR: Int; val baseG: Int; val baseB: Int
+            if (x < 100) {
+                baseR = 46; baseG = 38; baseB = 34
+                val nr = (rnd.nextInt(13) - 6)
+                val ng = (rnd.nextInt(9) - 4)
+                val nb = (rnd.nextInt(13) - 6)
+                (0xff shl 24) or ((baseR + nr).coerceIn(0, 255) shl 16) or
+                    ((baseG + ng).coerceIn(0, 255) shl 8) or (baseB + nb).coerceIn(0, 255)
+            } else {
+                val bright = (x >= 140)
+                val v = if (bright) 110 else 32
+                (0xff shl 24) or (v shl 16) or (v shl 8) or v
+            }
+        }
+        val scene = Scene(relight = 1f, relightSubj = 4.5f, relightBg = 0.4f, knee = 1f, shoulder = 0f)
+        val denoise = ShadowDenoise.prepare(px, w, h, scene, parallel = true)!!
+        val out = FloatArray(3)
+        // Measure chroma noise spread on the flat noisy left region before vs after denoising
+        var rawSpread = 0f; var cleanSpread = 0f
+        for (y in 20 until 140) for (x in 20 until 80) {
+            val c = px[y * w + x]
+            val rr = ((c shr 16) and 0xff) / 255f
+            val bb = (c and 0xff) / 255f
+            rawSpread += abs((rr - bb) - (46 - 34) / 255f)
+            denoise.sample(x, y, 4.0f, out)
+            cleanSpread += abs((out[0] - out[2]) - (46 - 34) / 255f)
+        }
+        assertTrue("chroma noise cleaned: clean=$cleanSpread raw=$rawSpread", cleanSpread < rawSpread * 0.45f)
+
+        // Sharp vertical edge at x=139/140 keeps full contrast without bleeding across the boundary
+        denoise.sample(139, 80, 4.0f, out)
+        val leftY = out[1]
+        denoise.sample(140, 80, 4.0f, out)
+        val rightY = out[1]
+        assertTrue("edge contrast preserved: left=$leftY right=$rightY", rightY - leftY > (110 - 32) / 255f - 0.02f)
+
+        // Single-threaded and parallel VintageEngine runs match bit-for-bit (no chunk boundary race)
+        val look = Look(Presets.FLASH_PLUS, vignette = false)
+        val sc = SceneAnalyzer.analyze(px, w, h, look)
+        val seq = px.copyOf()
+        val par = px.copyOf()
+        VintageEngine.process(seq, w, h, look, seed = 1, parallel = false, scene = sc)
+        VintageEngine.process(par, w, h, look, seed = 1, parallel = true, scene = sc)
+        assertTrue("parallel matches sequential bit-for-bit", seq.contentEquals(par))
+    }
+
+    @Test
+    fun toLinearLutMatchesExactPow() {
+        for (i in 0..1000) {
+            val v = i / 1000f
+            val expected = Math.pow(v.toDouble(), 2.2).toFloat()
+            assertEquals(expected, Scene.toLinear(v), 1e-4f)
+        }
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)
