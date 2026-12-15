@@ -66,11 +66,6 @@ android {
         compose = true
         buildConfig = true
     }
-
-    androidResources {
-        // Keep ML Kit TFLite & MediaPipe graph uncompressed so AssetManager.openFd succeeds in release APKs.
-        noCompress += listOf("tflite", "binarypb")
-    }
 }
 
 dependencies {

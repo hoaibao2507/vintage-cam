@@ -38,8 +38,8 @@ class SubjectFinder {
 
     /**
      * The person mask of [bitmap] (any size, not consumed), or null if segmentation failed.
-     * If the photo is stored sideways/upside-down without EXIF rotation, compares 90°/270°/180°
-     * and picks the strongest upright person match, rotating the mask back.
+     * If the photo is stored sideways/upside-down without EXIF rotation, tries 90°/270°/180°
+     * so ML Kit's upright portrait model still finds the person.
      */
     fun find(bitmap: Bitmap): SubjectMask? = runCatching {
         // the model works at 256 px; a little more keeps the mask's edge where the hair is
@@ -51,57 +51,30 @@ class SubjectFinder {
         } else bitmap
         // Dark or backlit silhouettes hide the person from the model; lifting shadows on a copy
         // lets segmentation see the outline cleanly without touching the real photo.
-        val lifted = liftDarkForSegmentation(small, force = false)
+        val lifted = liftDarkForSegmentation(small)
+        val input = lifted ?: small
         try {
-            var best = bestAcrossOrientations(lifted)
-            // If a bright sky hid a dark/hat-shadowed person or limb, retry with forced shadow lift.
-            if (score(best) < RETRY_CONFIDENT && lifted === small) {
-                val forced = liftDarkForSegmentation(small, force = true)
-                try {
-                    val alt = bestAcrossOrientations(forced)
-                    if (score(alt) > score(best)) best = alt
-                } finally {
-                    if (forced !== small) forced.recycle()
+            var best = runSegmenter(input)
+            if (!hasPerson(best)) {
+                for (deg in intArrayOf(90, 270, 180)) {
+                    val rotBmp = rotateBitmap(input, deg)
+                    val rotMask = try {
+                        runSegmenter(rotBmp)
+                    } finally {
+                        rotBmp.recycle()
+                    }
+                    if (score(rotMask) > score(best)) {
+                        best = unrotateMask(rotMask, deg)
+                        if (hasPerson(best)) break
+                    }
                 }
             }
             best
         } finally {
-            if (lifted !== small) lifted.recycle()
+            lifted?.recycle()
             if (small !== bitmap) small.recycle()
         }
     }.onFailure { Log.w(TAG, "segmentation failed", it) }.getOrNull()
-
-    private fun bestAcrossOrientations(input: Bitmap): SubjectMask {
-        var best = runSegmenter(input)
-        var bestScore = score(best)
-        if (bestScore >= CLEAR_UPRIGHT) return best
-        // Try both sideways orientations without breaking early on a small false positive.
-        for (deg in intArrayOf(90, 270)) {
-            val rotBmp = rotateBitmap(input, deg)
-            val rotMask = try {
-                runSegmenter(rotBmp)
-            } finally {
-                rotBmp.recycle()
-            }
-            val sc = score(rotMask)
-            if (sc > bestScore) {
-                bestScore = sc
-                best = unrotateMask(rotMask, deg)
-            }
-        }
-        if (bestScore < MIN_CONFIDENT) {
-            val rotBmp = rotateBitmap(input, 180)
-            val rotMask = try {
-                runSegmenter(rotBmp)
-            } finally {
-                rotBmp.recycle()
-            }
-            if (score(rotMask) > bestScore) {
-                best = unrotateMask(rotMask, 180)
-            }
-        }
-        return best
-    }
 
     private fun runSegmenter(input: Bitmap): SubjectMask {
         val result = Tasks.await(segmenter().process(InputImage.fromBitmap(input, 0)), TIMEOUT_S, TimeUnit.SECONDS)
@@ -111,6 +84,8 @@ class SubjectFinder {
         buf.rewind()
         return SubjectMask(w, h, FloatArray(w * h) { buf.float.coerceIn(0f, 1f) })
     }
+
+    private fun hasPerson(m: SubjectMask): Boolean = m.coverage >= 0.03f && score(m) >= 0.025f
 
     private fun score(m: SubjectMask): Float {
         var strong = 0
@@ -126,30 +101,28 @@ class SubjectFinder {
 
     /**
      * If [src] is dark overall or has many dark shadow pixels (typical of backlit portraits),
-     * returns a shadow-lifted copy so ML Kit can see the person clearly; otherwise null unless [force].
+     * returns a shadow-lifted copy so ML Kit can see the person clearly; otherwise null.
      */
-    private fun liftDarkForSegmentation(src: Bitmap, force: Boolean): Bitmap {
+    private fun liftDarkForSegmentation(src: Bitmap): Bitmap? {
         val w = src.width
         val h = src.height
         val px = IntArray(w * h)
         src.getPixels(px, 0, w, 0, 0, w, h)
-        if (!force) {
-            var sum = 0.0
-            var dark = 0
-            var count = 0
-            var i = 0
-            while (i < px.size) {
-                val c = px[i]
-                val l = (77 * ((c shr 16) and 0xff) + 150 * ((c shr 8) and 0xff) + 29 * (c and 0xff)) shr 8
-                sum += l
-                if (l < 88) dark++
-                count++
-                i += 4
-            }
-            val mean = sum / max(1, count) / 255.0
-            val darkShare = dark.toDouble() / max(1, count)
-            if (mean >= 0.48 && darkShare <= 0.15) return src
+        var sum = 0.0
+        var dark = 0
+        var count = 0
+        var i = 0
+        while (i < px.size) {
+            val c = px[i]
+            val l = (77 * ((c shr 16) and 0xff) + 150 * ((c shr 8) and 0xff) + 29 * (c and 0xff)) shr 8
+            sum += l
+            if (l < 64) dark++
+            count++
+            i += 4
         }
+        val mean = sum / max(1, count) / 255.0
+        val darkShare = dark.toDouble() / max(1, count)
+        if (mean >= 0.34 && darkShare <= 0.35) return null
         val lut = IntArray(256) { v ->
             val x = v / 255f
             val y = (4.0f * x) / (1.0f + 3.0f * x)
@@ -176,10 +149,7 @@ class SubjectFinder {
     companion object {
         private const val TAG = "SubjectFinder"
         private const val INPUT_SIDE = 384
-        private const val TIMEOUT_S = 12L
-        private const val CLEAR_UPRIGHT = 0.16f
-        private const val MIN_CONFIDENT = 0.06f
-        private const val RETRY_CONFIDENT = 0.22f
+        private const val TIMEOUT_S = 3L
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {

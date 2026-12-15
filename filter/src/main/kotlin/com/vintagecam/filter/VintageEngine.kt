@@ -55,10 +55,6 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
-        if (scene.relight > 0f && scene.relightSubj > 1.35f) {
-            val denoiseStrength = Scene.smoothstep(1.30f, 3.0f, scene.relightSubj) * scene.relight
-            ShadowDenoise.apply(px, w, h, denoiseStrength, parallel)
-        }
         forRows(h, parallel) { y0, y1 ->
             if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene) else colorPass(px, w, y0, y1, look)
         }
@@ -119,8 +115,9 @@ object VintageEngine {
     }
 
     /**
-     * [colorPass] with the scene's flash light and highlight shoulder in front of the LUT. Both
-     * scale the colour as a whole (all channels by one factor), so hues stay put.
+     * [colorPass] with the scene's flash and highlight shoulder in front of the LUT.
+     * FLASH+ uses [Scene.relightPixel] (sRGB curve). The mild flash and the shoulder still
+     * scale the colour as a whole.
      */
     private fun adaptiveColorPass(px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene) {
         if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
@@ -136,11 +133,6 @@ object VintageEngine {
         val sy = s.subjectY * h * invLong
         val flash = s.flash
         val relight = s.relight
-        val subjGain = s.relightSubj
-        val bgGain = s.relightBg
-        val hotGain = s.relightHot
-        val fill = s.relightFill
-        val roll = s.relightRoll
         val skyGuard = s.relightSkyGuard
         val skinLift = s.skinLift
         val skinFresh = s.skinFresh
@@ -169,11 +161,7 @@ object VintageEngine {
                     val wRelight = Scene.relightWeight(
                         bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard,
                     )
-                    val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
-                    Scene.relightPixel(
-                        Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                        gain, fill, wRelight, roll, tmp,
-                    )
+                    Scene.relightPixel(r8 * INV255, g8 * INV255, b8 * INV255, wRelight, relight, tmp)
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
                 } else if (flash > 0f) {
                     ri = r8 * INV255

@@ -194,10 +194,8 @@ fun ImportFlow(
 
     fun start() {
         val look = chosenLook
-        // Keep full original detail (up to 12 MP) and high JPEG quality for FLASH+ imports so
-        // relighting never degrades original image sharpness compared to the source photo.
-        val longSide = if (chosen.flashRelight > 0f) max(settings.resolution.longSide, 4096) else settings.resolution.longSide
-        val quality = if (chosen.flashRelight > 0f) max(settings.jpeg.value, 95) else settings.jpeg.value
+        val longSide = settings.resolution.longSide
+        val quality = settings.jpeg.value
         val saveTo = settings.saveTo
         val curAim = if (hasFlash) aim else null
         job = scope.launch {
@@ -211,7 +209,7 @@ fun ImportFlow(
                         runCatching {
                             PhotoDeveloper.importPhoto(
                                 context, uri, look, stamp, longSide, quality, saveTo.relativePath, subjects,
-                                cachedMask = if (i == 0) mask else null, aimX = curAim?.x, aimY = curAim?.y,
+                                aimX = curAim?.x, aimY = curAim?.y,
                             )
                         }.getOrNull()
                     }

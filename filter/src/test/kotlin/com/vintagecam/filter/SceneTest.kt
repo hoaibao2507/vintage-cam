@@ -237,8 +237,12 @@ class SceneTest {
         val litFace = g(out, 150, 100)
         val nearSky = g(out, 85, 100) // ~6.5% outside the person's edge
         val farSky = g(out, 15, 20)
+        val farSkyR = (out[20 * w + 15] shr 16) and 0xff
+        val farSkyB = out[20 * w + 15] and 0xff
         assertTrue("lit face $litFace", litFace > 120)
-        assertTrue("sky darkened $farSky", farSky < g(px, 15, 20) - 60)
+        // Pale backlit sky is haze, not a deep blue: it falls off and stays cool, without a white rim.
+        assertTrue("sky darkened $farSky", farSky < g(px, 15, 20) - 40)
+        assertTrue("sky stays cool: r=$farSkyR b=$farSkyB", farSkyB + 4 >= farSkyR)
         assertTrue("no glowing halo near edge: nearSky=$nearSky farSky=$farSky", nearSky <= farSky + 30)
     }
 
@@ -304,84 +308,6 @@ class SceneTest {
         VintageEngine.process(px, w, h, look, seed = 1, parallel = false, scene = scene)
         val r = (px[120 * w + 120] shr 16) and 0xff
         assertTrue("not blown out: r=$r", r in 180..248)
-    }
-
-    @Test
-    fun flashPlusKeepsOriginalSharpnessZeroGrainAndZeroBloom() {
-        val look = Look(Presets.FLASH_PLUS)
-        assertEquals(0f, look.softK, 1e-5f)
-        assertEquals(0f, look.softKEdge, 1e-5f)
-        assertEquals(0f, look.aberration, 1e-6f)
-        assertEquals(0f, look.microK, 1e-6f)
-        assertEquals(0f, look.grainAmount(2592), 1e-6f)
-        assertEquals(0f, look.chromaAmount(2592), 1e-6f)
-        assertEquals(0f, look.glowAmount(), 1e-6f)
-    }
-
-    @Test
-    fun flashPlusLiftsShadowedEyesAndLowerArmNaturallyWithFlashSyncSky() {
-        val w = 320; val h = 240
-        // Sideways backlit portrait: blue sky background, lit cheek/torso, shadowed under-hat eyes & lower arm
-        val px = flat(w, h, rgb(0.50f, 0.60f, 0.74f))
-        val litCheek = rgb(0.36f, 0.28f, 0.26f)
-        val darkEyes = rgb(0.19f, 0.16f, 0.16f)
-        val darkArm = rgb(0.25f, 0.17f, 0.14f)
-        for (y in 85 until 160) {
-            for (x in 25 until 145) px[y * w + x] = darkArm
-            for (x in 145 until 170) px[y * w + x] = litCheek
-            for (x in 170 until 195) px[y * w + x] = darkEyes
-        }
-        val mask = SubjectMask(64, 48, FloatArray(64 * 48) { i ->
-            val mx = i % 64; val my = i / 64
-            if (mx in 5..39 && my in 17..31) 1f else 0f
-        })
-        val look = Look(Presets.FLASH_PLUS, vignette = false, glow = false)
-        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
-        val out = px.copyOf()
-        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
-        fun r(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 16) and 0xff
-        fun b(p: IntArray, x: Int, y: Int) = p[y * w + x] and 0xff
-        val outCheek = r(out, 155, 120)
-        val outEyes = r(out, 180, 120)
-        val outArm = r(out, 55, 120)
-        val outSkyB = b(out, 280, 120)
-        // Shadowed eyes and arm lift brightly and cleanly while preserving realistic 3D tonal order
-        assertTrue("shadowed eyes lifted: $outEyes vs ${r(px, 180, 120)}", outEyes > r(px, 180, 120) + 75)
-        assertTrue("lower arm lifted: $outArm vs ${r(px, 55, 120)}", outArm > r(px, 55, 120) + 85)
-        assertTrue("lit cheek stays bright and unclipped: $outCheek", outCheek in 185..238)
-        assertTrue("3D contrast preserved (cheek brighter than under-hat eyes): $outCheek > $outEyes", outCheek > outEyes + 15)
-        // Daylight blue sky stays natural and bright (not darkened into night)
-        assertTrue("daylight sky stays natural: $outSkyB vs ${b(px, 280, 120)}", outSkyB > 175)
-    }
-
-    @Test
-    fun shadowDenoiseCleansShadowNoiseWhilePreservingSharpEdges() {
-        val w = 64; val h = 64
-        val px = IntArray(w * h) { i ->
-            val x = i % w; val y = i / w
-            if (x < 32) {
-                // Dark flat shadow with +/- 4 chroma & luma noise
-                val n = if ((x + y) % 2 == 0) 4 else -4
-                (0xff shl 24) or ((52 + n) shl 16) or ((44 - n) shl 8) or (40 + n)
-            } else {
-                // Bright sharp edge on the right half
-                rgb(0.85f, 0.85f, 0.85f)
-            }
-        }
-        val out = px.copyOf()
-        ShadowDenoise.apply(out, w, h, strength = 1f, parallel = false)
-        // Variance inside dark shadow region drops substantially
-        fun spread(p: IntArray): Int {
-            val a = p[32 * w + 16]; val b = p[32 * w + 17]
-            return kotlin.math.abs(((a shr 16) and 0xff) - ((b shr 16) and 0xff)) +
-                kotlin.math.abs(((a shr 8) and 0xff) - ((b shr 8) and 0xff)) +
-                kotlin.math.abs((a and 0xff) - (b and 0xff))
-        }
-        assertTrue("shadow noise reduced: ${spread(out)} < ${spread(px)}", spread(out) < spread(px) / 2)
-        // Sharp boundary at x=31 vs x=32 stays completely crisp (no bleeding across the edge)
-        val darkEdgeR = (out[32 * w + 31] shr 16) and 0xff
-        val brightEdgeR = (out[32 * w + 32] shr 16) and 0xff
-        assertTrue("sharp edge preserved: dark=$darkEdgeR bright=$brightEdgeR", darkEdgeR < 65 && brightEdgeR > 210)
     }
 
     @Test
