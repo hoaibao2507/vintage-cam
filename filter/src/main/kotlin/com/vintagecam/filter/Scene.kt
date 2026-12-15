@@ -132,6 +132,8 @@ class Scene(
     val relightHot: Float = 0f,
     /** Linear-light veil floor subtracted from lifted subject shadows. */
     val relightVeil: Float = 0f,
+    /** Linear-space highlight rolloff on heavily lifted subject pixels (preserves shirts/clothes). */
+    val relightRoll: Float = 0f,
     /** Adaptive face/shadow-skin brightness lift, 0..~1.35 (0 = off). */
     val skinLift: Float = 0f,
     /** Radiant, anti-sallow skin tone balancing, 0..1 (0 = off). */
@@ -145,6 +147,9 @@ class Scene(
 
         /** Radius of the centred stand-in subject, in long-side units. */
         const val FALLBACK_RADIUS = 0.26f
+
+        /** Tighter stand-in radius for [FLASH_PLUS] when no person mask is found. */
+        const val FALLBACK_RELIGHT_RADIUS = 0.19f
 
         /** How much brighter the flash makes the subject, at full strength. */
         const val FLASH_LIFT = 0.12f
@@ -162,13 +167,13 @@ class Scene(
         const val REACH = 1.5f
 
         /** Tighter beam width for [FLASH_PLUS] relighting around the subject / aim point. */
-        const val RELIGHT_REACH = 1.30f
+        const val RELIGHT_REACH = 1.25f
 
         /** Extra central flash sheen at full relight strength. */
-        const val RELIGHT_HOT = 0.20f
+        const val RELIGHT_HOT = 0.30f
 
-        /** Target subject brightness in linear light (~0.68 sRGB) for TTL flash metering. */
-        const val TARGET_SUBJ_LIN = 0.42f
+        /** Target subject brightness in linear light (~0.75 sRGB) for TTL flash metering. */
+        const val TARGET_SUBJ_LIN = 0.54f
 
         private const val GAMMA = 2.2
         private const val INV_GAMMA = 1.0 / 2.2
@@ -203,13 +208,37 @@ class Scene(
          * so the boundary never develops a bright skirt when [subjGain] is large.
          */
         fun relightGain(bell: Float, w: Float, subjGain: Float, bgGain: Float, hotGain: Float): Float {
-            val bg = bgGain * (0.72f + 0.58f * bell)
+            val bg = bgGain * (0.72f + 0.36f * bell)
             val fg = subjGain * (1f + hotGain * bell)
             return when {
                 w <= 0.001f -> bg
                 w >= 0.999f -> fg
                 else -> bg * Math.pow((fg / bg).toDouble(), w.toDouble()).toFloat()
             }
+        }
+
+        /**
+         * Applies scalar linear-space flash relighting with highlight rolloff [roll] (preserves
+         * bright clothes/highlights while lifting shadowed skin strongly) and writes sRGB into [out].
+         */
+        fun relightPixel(
+            lr0: Float, lg0: Float, lb0: Float,
+            gain: Float, veil: Float, tight: Float, roll: Float,
+            out: FloatArray,
+        ) {
+            val vSub = veil * tight
+            val lr = max(lr0 - vSub, 0f)
+            val lg = max(lg0 - vSub, 0f)
+            val lb = max(lb0 - vSub, 0f)
+            val lMax = max(lr, max(lg, lb))
+            val rAt = roll * tight
+            val effGain = if (rAt > 0f && lMax > 1e-5f) {
+                val topIn = lMax * gain
+                (topIn / (1f + rAt * topIn)) / lMax
+            } else gain
+            out[0] = toSrgb(lr * effGain)
+            out[1] = toSrgb(lg * effGain)
+            out[2] = toSrgb(lb * effGain)
         }
 
         /**
@@ -357,19 +386,20 @@ object SceneAnalyzer {
         if (!look.smart && flash <= 0f && relight <= 0f) return Scene.NONE
 
         val rawPerson = mask?.takeIf { it.coverage >= MIN_COVERAGE }
+        val fallbackR = if (relight > 0f) Scene.FALLBACK_RELIGHT_RADIUS else Scene.FALLBACK_RADIUS
         val (sx, sy, sr, person) = if (aimX != null && aimY != null) {
             val onPerson = rawPerson != null && rawPerson.sample(aimX, aimY) >= 0.3f
             if (onPerson) {
                 val (_, _, pr) = subjectOf(rawPerson, w, h)
                 Quad(aimX.coerceIn(0f, 1f), aimY.coerceIn(0f, 1f), pr, rawPerson)
             } else {
-                Quad(aimX.coerceIn(0f, 1f), aimY.coerceIn(0f, 1f), Scene.FALLBACK_RADIUS, null)
+                Quad(aimX.coerceIn(0f, 1f), aimY.coerceIn(0f, 1f), fallbackR, null)
             }
         } else if (rawPerson != null) {
             val (px0, py0, pr) = subjectOf(rawPerson, w, h)
             Quad(px0, py0, pr, rawPerson)
         } else {
-            Quad(0.5f, 0.5f, Scene.FALLBACK_RADIUS, null)
+            Quad(0.5f, 0.5f, fallbackR, null)
         }
 
         val longSide = max(w, h).toFloat()
@@ -382,6 +412,7 @@ object SceneAnalyzer {
         var bgGain = 1f
         var hotGain = 0f
         var veil = 0f
+        var roll = 0f
 
         if (relight > 0f) {
             val meterHist = IntArray(METER_BINS)
@@ -406,12 +437,16 @@ object SceneAnalyzer {
                     val mx = max(r, max(g, b))
                     val dist = sqrt((pxx - scx) * (pxx - scx) + (py - scy) * (py - scy)) / sr
                     val m = person?.sample(u, v)
-                    val inSubj = if (m != null) m > 0.6f else dist < 0.9f
-                    val inMeter = if (m != null) m > 0.6f && dist < 0.85f else dist < 0.75f
+                    val inSubj = if (m != null) m > 0.55f else dist < 0.9f
+                    val inMeter = if (m != null) m > 0.55f && dist < 0.9f else dist < 0.75f
                     val inBg = if (m != null) m < 0.15f else dist > 1.35f
                     if (inSubj) { subjLumaHist[bin256(luma)]++; nSubj++ }
                     if (inMeter) { meterHist[bin256(mx)]++; nMeter++ }
-                    if (inSubj && Scene.skin(r, g, b) * (m ?: 1f) > 0.4f) {
+                    // Catch shadowed/cool-lit skin too (e.g. faces under hats where g ≈ b).
+                    val dSkin = r - b
+                    val isSubjSkin = inSubj && dSkin > 0.018f && g <= r * 1.03f && r >= 0.08f &&
+                        ((g - b) / dSkin) in -0.05f..0.88f
+                    if (isSubjSkin) {
                         skinMeterHist[bin256(mx)]++; nSkinMeter++
                     }
                     if (inBg) { bgHist[bin256(luma)]++; nBg++ }
@@ -419,28 +454,29 @@ object SceneAnalyzer {
                 }
                 y += step
             }
-            val zoneP = if (person != null) 0.75f else 0.60f
+            val zoneP = if (person != null) 0.45f else 0.40f
             val zoneSrgb = if (nMeter > 0) percentile256(meterHist, nMeter, zoneP) else 0.35f
-            val skinSrgb = if (nSkinMeter >= max(8, nMeter / 35)) percentile256(skinMeterHist, nSkinMeter, 0.75f) else -1f
-            val subjSrgb = if (skinSrgb >= 0f) 0.65f * skinSrgb + 0.35f * zoneSrgb else zoneSrgb
+            val skinSrgb = if (nSkinMeter >= max(10, nSubj / 30)) percentile256(skinMeterHist, nSkinMeter, 0.40f) else -1f
+            val subjSrgb = if (skinSrgb >= 0f) skinSrgb else zoneSrgb
             val subjLin = Scene.toLinear(subjSrgb)
-            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.22f, 15.0f)
+            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.25f, 14.0f)
 
             val bgSrgb = if (nBg > 0) percentile256(bgHist, nBg, 0.65f) else 0.35f
             val bgLin = Scene.toLinear(bgSrgb)
-            val targetBgLin = (0.004f + 0.14f * bgLin).coerceAtMost(0.105f)
-            val rawBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.12f, 0.42f)
+            val targetBgLin = (0.004f + 0.12f * bgLin).coerceAtMost(0.105f)
+            val rawBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.11f, 0.38f)
 
             val subjMinSrgb = if (nSubj > 0) percentile256(subjLumaHist, nSubj, 0.05f) else 0f
             val subjMinLin = Scene.toLinear(subjMinSrgb)
             val rawVeil = if (rawSubjGain > 2.5f && subjMinLin > 0.0015f) {
-                ((subjMinLin - 0.001f) * 0.45f).coerceIn(0f, 0.0035f)
+                ((subjMinLin - 0.001f) * 0.40f).coerceIn(0f, 0.0030f)
             } else 0f
 
             subjGain = Math.pow(rawSubjGain.toDouble(), relight.toDouble()).toFloat()
             bgGain = Math.pow(rawBgGain.toDouble(), relight.toDouble()).toFloat()
             hotGain = Scene.RELIGHT_HOT * relight
             veil = rawVeil * relight
+            roll = ((subjGain - 1.25f) * 0.16f).coerceIn(0f, 0.92f) * relight
         }
 
         // Auto face illumination and anti-sallow skin radiance when smart look is active.
@@ -478,12 +514,8 @@ object SceneAnalyzer {
                 y += step
             }
             val hasSkin = nSkinMeter >= max(8, nSampled / 200)
-            if (!look.preset.monochrome && (person != null || hasSkin)) {
-                skinFresh = (when {
-                    relight > 0f -> 0.50f
-                    person != null -> 1.0f
-                    else -> 0.50f
-                }) * look.intensity
+            if (relight <= 0f && !look.preset.monochrome && (person != null || hasSkin)) {
+                skinFresh = (if (person != null) 1.0f else 0.50f) * look.intensity
             }
             if (relight <= 0f && (person != null || nSkinMeter >= max(10, nSampled / 120))) {
                 val skinLevel = when {
@@ -531,10 +563,11 @@ object SceneAnalyzer {
                 if (relight > 0f) {
                     val tight = person?.tight(u, v) ?: bell
                     val gain = Scene.relightGain(bell, tight, subjGain, bgGain, hotGain)
-                    val vSub = veil * tight
-                    rr = Scene.toSrgb(max(Scene.toLinear8(r8) - vSub, 0f) * gain)
-                    gg = Scene.toSrgb(max(Scene.toLinear8(g8) - vSub, 0f) * gain)
-                    bb = Scene.toSrgb(max(Scene.toLinear8(b8) - vSub, 0f) * gain)
+                    Scene.relightPixel(
+                        Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
+                        gain, veil, tight, roll, tmpRgb,
+                    )
+                    rr = tmpRgb[0]; gg = tmpRgb[1]; bb = tmpRgb[2]
                 } else {
                     val lit = if (flash > 0f) {
                         Scene.light(pxx, py, scx, scy, sr, flash, person?.near(u, v) ?: -1f)
@@ -564,7 +597,7 @@ object SceneAnalyzer {
         val topSkin = if (nSkin > 0 && nSkin >= nAll / 200) percentile(skin, nSkin, TOP_SKIN) else 0f
         val topSubj = if (subjHi != null && nSubjHi > 0) percentile(subjHi, nSubjHi, TOP_RELIGHT_SUBJECT) else 0f
         val top = max(topSkin, topSubj)
-        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, skinLift, skinFresh)
+        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, roll, skinLift, skinFresh)
     }
 
     /**
@@ -576,7 +609,7 @@ object SceneAnalyzer {
         else fit(
             look, top, scene.flash, scene.subjectX, scene.subjectY, scene.subjectR, scene.mask,
             scene.relight, scene.relightSubj, scene.relightBg, scene.relightHot, scene.relightVeil,
-            scene.skinLift, scene.skinFresh,
+            scene.relightRoll, scene.skinLift, scene.skinFresh,
         )
 
     /** Eases [fresh] from [prev] over viewfinder frames so brightness and shoulder don't pump. */
@@ -586,18 +619,19 @@ object SceneAnalyzer {
         val subj = prev.relightSubj + (fresh.relightSubj - prev.relightSubj) * alpha
         val bg = prev.relightBg + (fresh.relightBg - prev.relightBg) * alpha
         val veil = prev.relightVeil + (fresh.relightVeil - prev.relightVeil) * alpha
+        val roll = prev.relightRoll + (fresh.relightRoll - prev.relightRoll) * alpha
         val lift = prev.skinLift + (fresh.skinLift - prev.skinLift) * alpha
         val sf = prev.skinFresh + (fresh.skinFresh - prev.skinFresh) * alpha
         return fit(
             look, top, fresh.flash, fresh.subjectX, fresh.subjectY, fresh.subjectR, fresh.mask,
-            fresh.relight, subj, bg, fresh.relightHot, veil, lift, sf,
+            fresh.relight, subj, bg, fresh.relightHot, veil, roll, lift, sf,
         )
     }
 
     private fun fit(
         look: Look, top: Float, flash: Float, sx: Float, sy: Float, sr: Float, mask: SubjectMask?,
         relight: Float = 0f, relightSubj: Float = 1f, relightBg: Float = 1f, relightHot: Float = 0f, relightVeil: Float = 0f,
-        skinLift: Float = 0f, skinFresh: Float = 0f,
+        relightRoll: Float = 0f, skinLift: Float = 0f, skinFresh: Float = 0f,
     ): Scene {
         // where this look clips; without the look (intensity 0) nothing clips below white
         val clip = 1f + (look.preset.clipLevel - 1f) * look.intensity
@@ -613,7 +647,8 @@ object SceneAnalyzer {
             knee = knee, shoulder = a,
             skinGuard = if (look.smart) SKIN_GUARD else 0f,
             flash = flash, subjectX = sx, subjectY = sy, subjectR = sr, mask = mask, top = top,
-            relight = relight, relightSubj = relightSubj, relightBg = relightBg, relightHot = relightHot, relightVeil = relightVeil,
+            relight = relight, relightSubj = relightSubj, relightBg = relightBg, relightHot = relightHot,
+            relightVeil = relightVeil, relightRoll = relightRoll,
             skinLift = skinLift, skinFresh = skinFresh,
         )
     }

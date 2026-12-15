@@ -1,6 +1,7 @@
 package com.vintagecam.app.camera
 
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.util.Log
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
@@ -35,7 +36,11 @@ class SubjectFinder {
         ).also { client = it }
     }
 
-    /** The person mask of [bitmap] (any size, not consumed), or null if segmentation failed. */
+    /**
+     * The person mask of [bitmap] (any size, not consumed), or null if segmentation failed.
+     * If the photo is stored sideways/upside-down without EXIF rotation, tries 90°/270°/180°
+     * so ML Kit's upright portrait model still finds the person.
+     */
     fun find(bitmap: Bitmap): SubjectMask? = runCatching {
         // the model works at 256 px; a little more keeps the mask's edge where the hair is
         val s = min(1f, INPUT_SIDE.toFloat() / max(bitmap.width, bitmap.height))
@@ -49,17 +54,50 @@ class SubjectFinder {
         val lifted = liftDarkForSegmentation(small)
         val input = lifted ?: small
         try {
-            val result = Tasks.await(segmenter().process(InputImage.fromBitmap(input, 0)), TIMEOUT_S, TimeUnit.SECONDS)
-            val w = result.width
-            val h = result.height
-            val buf = result.buffer
-            buf.rewind()
-            SubjectMask(w, h, FloatArray(w * h) { buf.float.coerceIn(0f, 1f) })
+            var best = runSegmenter(input)
+            if (!hasPerson(best)) {
+                for (deg in intArrayOf(90, 270, 180)) {
+                    val rotBmp = rotateBitmap(input, deg)
+                    val rotMask = try {
+                        runSegmenter(rotBmp)
+                    } finally {
+                        rotBmp.recycle()
+                    }
+                    if (score(rotMask) > score(best)) {
+                        best = unrotateMask(rotMask, deg)
+                        if (hasPerson(best)) break
+                    }
+                }
+            }
+            best
         } finally {
             lifted?.recycle()
             if (small !== bitmap) small.recycle()
         }
     }.onFailure { Log.w(TAG, "segmentation failed", it) }.getOrNull()
+
+    private fun runSegmenter(input: Bitmap): SubjectMask {
+        val result = Tasks.await(segmenter().process(InputImage.fromBitmap(input, 0)), TIMEOUT_S, TimeUnit.SECONDS)
+        val w = result.width
+        val h = result.height
+        val buf = result.buffer
+        buf.rewind()
+        return SubjectMask(w, h, FloatArray(w * h) { buf.float.coerceIn(0f, 1f) })
+    }
+
+    private fun hasPerson(m: SubjectMask): Boolean = m.coverage >= 0.03f && score(m) >= 0.025f
+
+    private fun score(m: SubjectMask): Float {
+        var strong = 0
+        val d = m.data
+        for (v in d) if (v >= 0.55f) strong++
+        return strong.toFloat() / max(1, d.size)
+    }
+
+    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
+        val m = Matrix().apply { postRotate(degrees.toFloat()) }
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+    }
 
     /**
      * If [src] is dark overall or has many dark shadow pixels (typical of backlit portraits),
@@ -108,9 +146,42 @@ class SubjectFinder {
         client = null
     }
 
-    private companion object {
-        const val TAG = "SubjectFinder"
-        const val INPUT_SIDE = 384
-        const val TIMEOUT_S = 3L
+    companion object {
+        private const val TAG = "SubjectFinder"
+        private const val INPUT_SIDE = 384
+        private const val TIMEOUT_S = 3L
+
+        /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
+        internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {
+            val rw = rot.w
+            val rh = rot.h
+            val src = rot.data
+            return when (((degrees % 360) + 360) % 360) {
+                90 -> {
+                    val w = rh; val h = rw
+                    val out = FloatArray(w * h)
+                    for (y in 0 until h) for (x in 0 until w) {
+                        out[y * w + x] = src[x * rw + (h - 1 - y)]
+                    }
+                    SubjectMask(w, h, out)
+                }
+                270 -> {
+                    val w = rh; val h = rw
+                    val out = FloatArray(w * h)
+                    for (y in 0 until h) for (x in 0 until w) {
+                        out[y * w + x] = src[(w - 1 - x) * rw + y]
+                    }
+                    SubjectMask(w, h, out)
+                }
+                180 -> {
+                    val out = FloatArray(rw * rh)
+                    for (y in 0 until rh) for (x in 0 until rw) {
+                        out[y * rw + x] = src[(rh - 1 - y) * rw + (rw - 1 - x)]
+                    }
+                    SubjectMask(rw, rh, out)
+                }
+                else -> rot
+            }
+        }
     }
 }
