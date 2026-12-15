@@ -1157,31 +1157,35 @@ float lightAt(vec2 uv) {
 }
 
 // Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain / relightPixel).
-// Natural flash cone gated away from bright sky with knee-based filmic highlight compression.
+// Natural Xenon flash cone gated away from bright backlit sky with blended per-channel filmic rolloff.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / (uSubject.z * 1.55);
+    float d = length(p - s) / (uSubject.z * 1.65);
     float bell = exp(-0.5 * d * d);
-    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.88, luma(c)));
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.46, 0.74, luma(c)));
     float bg = uRelight.z;
     float fg = uRelight.y * (1.0 + uRelight.w * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
     vec3 lin = pow(max(c, vec3(1e-5)), vec3(2.2));
-    float lMax = max(lin.r, max(lin.g, lin.b));
-    float rAt = uRelightExtra.y * w;
-    float topIn = lMax * gain;
-    float effGain = (rAt > 0.0 && topIn > 0.28 && lMax > 1e-5)
-        ? (0.28 + (topIn - 0.28) / (1.0 + rAt * (topIn - 0.28))) / lMax
-        : gain;
-    vec3 outC = pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
-    if (uRelightExtra.x > 0.0 && w > 0.001) {
-        float l = luma(outC);
-        float oneMinusL = max(0.0, 1.0 - l);
-        outC *= 1.0 + uRelightExtra.x * w * oneMinusL * oneMinusL * smoothstep(0.04, 0.14, l);
+    if (w <= 0.001) {
+        return pow(max(lin * gain, vec3(1e-5)), vec3(1.0 / 2.2));
     }
-    return outC;
+    float l0 = luma(lin);
+    float toe = smoothstep(0.004, 0.028, l0);
+    float pwr = 1.0 - uRelightExtra.x * w * toe;
+    vec3 lifted = pwr < 0.999 ? pow(max(lin, vec3(1e-5)), vec3(pwr)) : lin;
+    vec3 lit = lifted * gain;
+    float rAt = uRelightExtra.y * w;
+    if (rAt > 0.0) {
+        float scale = 1.0 + rAt * 0.25;
+        vec3 pc = (lit * scale) / (vec3(1.0) + rAt * lit);
+        float mx = max(lit.r, max(lit.g, lit.b));
+        float sFactor = mx > 1e-5 ? scale / (1.0 + rAt * mx) : 1.0;
+        lit = mix(lit * sFactor, pc, 0.55);
+    }
+    return pow(max(lit, vec3(1e-5)), vec3(1.0 / 2.2));
 }
 
 // Adaptive face lift and anti-sallow skin radiance (Scene.enhanceSkin).

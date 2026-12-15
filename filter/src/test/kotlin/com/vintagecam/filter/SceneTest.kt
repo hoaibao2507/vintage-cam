@@ -345,13 +345,13 @@ class SceneTest {
         val outEyes = r(out, 180, 120)
         val outArm = r(out, 55, 120)
         val outSkyB = b(out, 280, 120)
-        // Shadowed eyes and arm lift naturally while preserving realistic 3D tonal order (cheek > arm/eyes)
-        assertTrue("shadowed eyes lifted: $outEyes vs ${r(px, 180, 120)}", outEyes > r(px, 180, 120) + 55)
-        assertTrue("lower arm lifted: $outArm vs ${r(px, 55, 120)}", outArm > r(px, 55, 120) + 60)
-        assertTrue("lit cheek stays natural and unclipped: $outCheek", outCheek in 155..220)
+        // Shadowed eyes and arm lift brightly and cleanly while preserving realistic 3D tonal order
+        assertTrue("shadowed eyes lifted: $outEyes vs ${r(px, 180, 120)}", outEyes > r(px, 180, 120) + 75)
+        assertTrue("lower arm lifted: $outArm vs ${r(px, 55, 120)}", outArm > r(px, 55, 120) + 85)
+        assertTrue("lit cheek stays bright and unclipped: $outCheek", outCheek in 185..238)
         assertTrue("3D contrast preserved (cheek brighter than under-hat eyes): $outCheek > $outEyes", outCheek > outEyes + 15)
-        // Background sky deepens naturally like real flash-sync ambient exposure
-        assertTrue("sky deepened naturally: $outSkyB vs ${b(px, 280, 120)}", outSkyB in 125..180)
+        // Daylight blue sky stays natural and bright (not darkened into night)
+        assertTrue("daylight sky stays natural: $outSkyB vs ${b(px, 280, 120)}", outSkyB > 175)
     }
 
     @Test
