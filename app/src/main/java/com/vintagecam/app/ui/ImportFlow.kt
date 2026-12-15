@@ -68,6 +68,7 @@ import com.vintagecam.app.camera.PhotoDeveloper
 import com.vintagecam.app.camera.SubjectFinder
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
+import com.vintagecam.app.settings.JpegQuality
 import com.vintagecam.filter.Preset
 import com.vintagecam.filter.SubjectMask
 import kotlinx.coroutines.CancellationException
@@ -84,12 +85,12 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Long side of the big preview and of the base it is rendered from. */
-private const val PREVIEW_SIDE = 1280
+private const val PREVIEW_SIDE = 1600
 /** Long side of the small per-look previews. */
 private const val THUMB_SIDE = 220
-/** Keep native resolution (up to 16 MP) and near-lossless JPEG quality when saving FLASH+ imports. */
-private const val FLASH_PLUS_MAX_SIDE = 4624
-private const val FLASH_PLUS_JPEG_QUALITY = 98
+/** Keep native resolution (up to 16 MP) and near-lossless JPEG quality when saving imported photos. */
+private const val IMPORT_MAX_SIDE = 4624
+private const val IMPORT_JPEG_QUALITY = 98
 
 /**
  * Re-colouring photos from the gallery, in two steps. First the first picked photo is shown
@@ -197,12 +198,15 @@ fun ImportFlow(
 
     fun start() {
         val look = chosenLook
-        val longSide = if (chosen.flashRelight > 0f) {
-            max(settings.resolution.longSide, FLASH_PLUS_MAX_SIDE)
-        } else settings.resolution.longSide
-        val quality = if (chosen.flashRelight > 0f) {
-            max(settings.jpeg.value, FLASH_PLUS_JPEG_QUALITY)
-        } else settings.jpeg.value
+        // Preserve native photo resolution (up to 16 MP) on gallery imports instead of downscaling
+        // to the camera capture setting, and save near-lossless unless the user explicitly asked
+        // for retro OLD compression on a non-FLASH+ look.
+        val longSide = max(settings.resolution.longSide, IMPORT_MAX_SIDE)
+        val quality = if (settings.jpeg == JpegQuality.OLD && chosen.flashRelight <= 0f) {
+            settings.jpeg.value
+        } else {
+            max(settings.jpeg.value, IMPORT_JPEG_QUALITY)
+        }
         val saveTo = settings.saveTo
         val curAim = if (hasFlash) aim else null
         job = scope.launch {

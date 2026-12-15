@@ -375,7 +375,8 @@ private fun ZoomableImage(
         FullImages.get(uri)?.let { value = it; return@produceState }
         val side = context.resources.displayMetrics.let { max(it.widthPixels, it.heightPixels) }
         val full = withContext(DecodeDispatcher) {
-            runCatching { Gallery.load(context, uri, (side * 1.25f).toInt().coerceIn(1600, 2600)).asImageBitmap() }.getOrNull()
+            // Decode up to 4096 px into a hardware bitmap so pinch-zooming shows true full detail.
+            runCatching { Gallery.load(context, uri, (side * 2f).toInt().coerceIn(2048, 4096)).asImageBitmap() }.getOrNull()
         }
         if (full != null) {
             FullImages.put(uri, full)
