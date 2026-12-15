@@ -243,36 +243,36 @@ object Presets {
      */
     val FLASH_PLUS = Preset(
         id = "flash_plus", name = "FLASH+",
-        exposure = 1.03f,
-        // clean Xenon daylight (~5500 K): neutral whites, slightly cool to counter ambient casts
-        wb = floatArrayOf(0.99f, 0.99f, 1.015f),
+        exposure = 1.02f,
+        // clean Xenon daylight (~5600 K): crisp neutral whites, subtly cool to counter shadow casts
+        wb = floatArrayOf(0.985f, 0.995f, 1.02f),
         mixer = floatArrayOf(
-            1.03f, -0.02f, -0.01f,
+            1.02f, -0.01f, -0.01f,
             -0.01f, 1.02f, -0.01f,
             -0.01f, 0.02f, 0.99f,
         ),
         hues = HueTune(
-            red = HueBand(sat = -0.02f),
-            // flash-lit skin reads clean and even, slightly lifted rather than flushed
-            orange = HueBand(sat = -0.08f, lum = 0.02f),
-            yellow = HueBand(sat = -0.04f),
-            aqua = HueBand(hue = 6f, sat = -0.02f),
-            blue = HueBand(sat = 0.06f, lum = -0.06f),
+            red = HueBand(sat = -0.05f),
+            // Xenon flash renders skin and arms clean and natural rather than flushed or orange
+            orange = HueBand(sat = -0.14f, lum = 0.02f),
+            yellow = HueBand(sat = -0.08f),
+            aqua = HueBand(hue = 4f, sat = -0.04f),
+            blue = HueBand(sat = 0.08f, lum = -0.06f),
         ),
-        contrast = 0.42f,
-        gamma = 1.03f,
-        whitePoint = 0.95f,
-        blackLift = 0.008f,
-        saturation = 0.97f,
-        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
+        contrast = 0.24f,
+        gamma = 1.02f,
+        whitePoint = 0.98f,
+        blackLift = 0.005f,
+        saturation = 0.95f,
+        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.006f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
-        // gentle wide-angle flash tube falloff at the corners
+        // subtle wide-angle flash tube falloff at the corners
         vignette = 0.20f,
-        // no added film grain or chroma blotches so lifted shadows stay clean
+        // zero added grain/noise and zero hazy bloom so lifted shadows stay razor sharp and clean
         grain = 0f,
         chromaNoise = 0f,
-        bloom = 0.22f,
-        bloomThreshold = 0.78f,
+        bloom = 0f,
+        bloomThreshold = 0.85f,
         // preserve original image sharpness edge-to-edge without sharpening halos or corner blur
         softness = Look.NEUTRAL_SOFTNESS,
         edgeSoftness = 0f,

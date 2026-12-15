@@ -150,8 +150,8 @@ class Scene(
         /** Radius of the centred stand-in subject, in long-side units. */
         const val FALLBACK_RADIUS = 0.26f
 
-        /** Broad stand-in radius for [FLASH_PLUS] when no person mask is found (covers extended arms). */
-        const val FALLBACK_RELIGHT_RADIUS = 0.44f
+        /** Stand-in radius for [FLASH_PLUS] when no person mask is found (natural flash cone). */
+        const val FALLBACK_RELIGHT_RADIUS = 0.35f
 
         /** How much brighter the flash makes the subject, at full strength. */
         const val FLASH_LIFT = 0.12f
@@ -168,14 +168,17 @@ class Scene(
          */
         const val REACH = 1.5f
 
-        /** Broad flash falloff width for natural non-spotlight illumination across face and arms. */
-        const val RELIGHT_REACH = 1.95f
+        /** Natural digital-camera flash beam falloff across the subject without lighting far bushes. */
+        const val RELIGHT_REACH = 1.55f
 
-        /** Gentle central flash sheen at full relight strength so extended arms stay balanced. */
-        const val RELIGHT_HOT = 0.06f
+        /** Subtle central flash sheen at full relight strength. */
+        const val RELIGHT_HOT = 0.08f
 
-        /** Target subject brightness in linear light (~0.67 sRGB) for bright v31-style fill-flash. */
-        const val TARGET_SUBJ_LIN = 0.41f
+        /** Target subject brightness in linear light (~0.62 sRGB) for authentic direct Xenon flash. */
+        const val TARGET_SUBJ_LIN = 0.35f
+
+        /** Linear-light highlight compression knee so sunlit clothes/skin never clip flat white. */
+        const val RELIGHT_KNEE_LIN = 0.28f
 
         private const val GAMMA = 2.2
         private const val INV_GAMMA = 1.0 / 2.2
@@ -221,10 +224,11 @@ class Scene(
             bell: Float, lumaIn: Float, tight: Float, near: Float, skyGuard: Float,
         ): Float {
             if (tight >= 0f) {
-                val spillGate = 1f - smoothstep(0.35f, 0.62f, lumaIn)
-                return max(tight, near * 0.75f * spillGate)
+                val spillGate = 1f - smoothstep(0.18f, 0.38f, lumaIn)
+                return max(tight, near * 0.25f * spillGate)
             }
-            val gate = 1f - skyGuard * smoothstep(0.46f, 0.84f, lumaIn)
+            // Only guard genuinely bright backlit sky (>0.62 luma) so lit skin on faces never inverts.
+            val gate = 1f - skyGuard * smoothstep(0.62f, 0.88f, lumaIn)
             return bell * gate
         }
 
@@ -243,9 +247,9 @@ class Scene(
         }
 
         /**
-         * Applies scalar linear-space flash relighting with highlight rolloff [roll] and monotonic
-         * shadow-fill [fill] (rescues shadowed eyes under hats and lower arms without blowing out
-         * bright cheeks, lifting blacks, or solarizing midtones), writing sRGB into [out].
+         * Applies scalar linear-space flash relighting with knee-based filmic highlight rolloff
+         * [roll] (preserves sunlit fabric texture & skin modeling without clipping) and gentle
+         * monotonic shadow-fill [fill], writing sRGB into [out].
          */
         fun relightPixel(
             lr0: Float, lg0: Float, lb0: Float,
@@ -254,9 +258,10 @@ class Scene(
         ) {
             val lMax = max(lr0, max(lg0, lb0))
             val rAt = roll * wRelight
-            val effGain = if (rAt > 0f && lMax > 1e-5f) {
-                val topIn = lMax * gain
-                (topIn / (1f + rAt * topIn)) / lMax
+            val topIn = lMax * gain
+            val effGain = if (rAt > 0f && topIn > RELIGHT_KNEE_LIN && lMax > 1e-5f) {
+                val excess = topIn - RELIGHT_KNEE_LIN
+                (RELIGHT_KNEE_LIN + excess / (1f + rAt * excess)) / lMax
             } else gain
             var r = toSrgb(lr0 * effGain)
             var g = toSrgb(lg0 * effGain)
@@ -496,25 +501,25 @@ object SceneAnalyzer {
             val skinSrgb = if (nSkinMeter >= max(10, nSubj / 30)) percentile256(skinMeterHist, nSkinMeter, 0.42f) else -1f
             val subjSrgb = if (skinSrgb >= 0f) skinSrgb else zoneSrgb
             val subjLin = Scene.toLinear(subjSrgb)
-            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.20f, 8.0f)
+            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.18f, 7.5f)
 
             val bgSrgb = if (nBg > 0) percentile256(bgHist, nBg, 0.65f) else 0.35f
             val bgLin = Scene.toLinear(bgSrgb)
-            // Keep dim indoor rooms dark and tame harsh white-glare skies, while letting clean
-            // outdoor blue skies keep their natural v31 azure brightness.
-            val darkOrGlare = 0.34f +
-                0.58f * Scene.smoothstep(0.04f, 0.20f, bgLin) -
-                0.58f * Scene.smoothstep(0.48f, 0.76f, bgLin)
-            val subjAlreadyBright = Scene.smoothstep(0.24f, 0.44f, subjLin)
-            val rawBgGain = (darkOrGlare + (0.92f - darkOrGlare) * subjAlreadyBright).coerceIn(0.32f, 0.92f)
+            // Authentic flash-sync ambient balance: dim indoor rooms drop deeply, harsh glaring
+            // skies tame cleanly, and daylight skies deepen naturally so the flash-lit subject pops.
+            val darkOrGlare = 0.32f +
+                0.34f * Scene.smoothstep(0.05f, 0.22f, bgLin) -
+                0.32f * Scene.smoothstep(0.48f, 0.76f, bgLin)
+            val subjAlreadyBright = Scene.smoothstep(0.20f, 0.38f, subjLin)
+            val rawBgGain = (darkOrGlare + (0.72f - darkOrGlare) * subjAlreadyBright).coerceIn(0.30f, 0.72f)
 
             subjGain = Math.pow(rawSubjGain.toDouble(), relight.toDouble()).toFloat()
             bgGain = Math.pow(rawBgGain.toDouble(), relight.toDouble()).toFloat()
             hotGain = Scene.RELIGHT_HOT * relight
-            fill = ((subjGain - 1.15f) * 0.32f).coerceIn(0f, 1.10f) * relight
-            roll = ((subjGain - 1.35f) * 0.12f).coerceIn(0f, 0.55f) * relight
-            skyGuard = if (person == null && subjLin < 0.16f && bgLin > subjLin * 1.8f) {
-                Scene.smoothstep(0.18f, 0.42f, bgLin) * relight
+            fill = ((subjGain - 1.25f) * 0.14f).coerceIn(0f, 0.40f) * relight
+            roll = ((subjGain - 1.15f) * 0.55f).coerceIn(0f, 1.65f) * relight
+            skyGuard = if (person == null && subjLin < 0.12f && bgLin > 0.25f && bgLin > subjLin * 2.5f) {
+                Scene.smoothstep(0.25f, 0.50f, bgLin) * relight
             } else 0f
         }
 

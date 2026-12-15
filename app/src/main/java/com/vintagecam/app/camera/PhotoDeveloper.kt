@@ -205,6 +205,7 @@ object PhotoDeveloper {
         jpegQuality: Int,
         folder: String,
         subjects: SubjectFinder? = null,
+        cachedMask: SubjectMask? = null,
         aimX: Float? = null,
         aimY: Float? = null,
     ): VintageCamera.Shot {
@@ -214,7 +215,10 @@ object PhotoDeveloper {
         val original = exifDateTime(context, uri)
         // Explicit flash relight on an import always runs even if EXIF says a weak fill flash fired.
         val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
-        val scene = sceneOf(argb, look, null, subjects, flashFired = fired, aimX = aimX, aimY = aimY)
+        val scene = sceneOf(
+            argb, look, null, subjects, flashFired = fired,
+            cachedMask = cachedMask, aimX = aimX, aimY = aimY,
+        )
         return develop(
             context, argb, look, importStamp(stamp, original), jpegQuality, folder,
             prefix = IMPORT_PREFIX, taken = original ?: LocalDateTime.now(), scene = scene,

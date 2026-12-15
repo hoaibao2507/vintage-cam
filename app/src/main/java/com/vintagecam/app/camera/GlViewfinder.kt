@@ -1157,21 +1157,24 @@ float lightAt(vec2 uv) {
 }
 
 // Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain / relightPixel).
-// Broad spread gated away from bright sky so there is no floating round spotlight dome.
+// Natural flash cone gated away from bright sky with knee-based filmic highlight compression.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / (uSubject.z * 1.95);
+    float d = length(p - s) / (uSubject.z * 1.55);
     float bell = exp(-0.5 * d * d);
-    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.46, 0.84, luma(c)));
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.88, luma(c)));
     float bg = uRelight.z;
     float fg = uRelight.y * (1.0 + uRelight.w * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
     vec3 lin = pow(max(c, vec3(1e-5)), vec3(2.2));
     float lMax = max(lin.r, max(lin.g, lin.b));
     float rAt = uRelightExtra.y * w;
-    float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * gain / (1.0 + rAt * lMax * gain)) / lMax : gain;
+    float topIn = lMax * gain;
+    float effGain = (rAt > 0.0 && topIn > 0.28 && lMax > 1e-5)
+        ? (0.28 + (topIn - 0.28) / (1.0 + rAt * (topIn - 0.28))) / lMax
+        : gain;
     vec3 outC = pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
     if (uRelightExtra.x > 0.0 && w > 0.001) {
         float l = luma(outC);

@@ -55,6 +55,10 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
+        if (scene.relight > 0f && scene.relightSubj > 1.35f) {
+            val denoiseStrength = Scene.smoothstep(1.30f, 3.0f, scene.relightSubj) * scene.relight
+            ShadowDenoise.apply(px, w, h, denoiseStrength, parallel)
+        }
         forRows(h, parallel) { y0, y1 ->
             if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene) else colorPass(px, w, y0, y1, look)
         }

@@ -209,7 +209,7 @@ fun ImportFlow(
                         runCatching {
                             PhotoDeveloper.importPhoto(
                                 context, uri, look, stamp, longSide, quality, saveTo.relativePath, subjects,
-                                aimX = curAim?.x, aimY = curAim?.y,
+                                cachedMask = if (i == 0) mask else null, aimX = curAim?.x, aimY = curAim?.y,
                             )
                         }.getOrNull()
                     }

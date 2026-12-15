@@ -176,7 +176,7 @@ class SubjectFinder {
     companion object {
         private const val TAG = "SubjectFinder"
         private const val INPUT_SIDE = 384
-        private const val TIMEOUT_S = 3L
+        private const val TIMEOUT_S = 12L
         private const val CLEAR_UPRIGHT = 0.16f
         private const val MIN_CONFIDENT = 0.06f
         private const val RETRY_CONFIDENT = 0.22f
