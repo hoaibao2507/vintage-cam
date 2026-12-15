@@ -137,6 +137,7 @@ object VintageEngine {
         val hotGain = s.relightHot
         val veil = s.relightVeil
         val roll = s.relightRoll
+        val skyGuard = s.relightSkyGuard
         val skinLift = s.skinLift
         val skinFresh = s.skinFresh
         val mask = s.mask
@@ -160,11 +161,14 @@ object VintageEngine {
                 var bell = -1f
                 if (relight > 0f) {
                     bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
-                    val tight = mask?.tight(u, v) ?: bell
-                    val gain = Scene.relightGain(bell, tight, subjGain, bgGain, hotGain)
+                    val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
+                    val wRelight = Scene.relightWeight(
+                        bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard,
+                    )
+                    val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
                     Scene.relightPixel(
                         Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                        gain, veil, tight, roll, tmp,
+                        gain, veil, wRelight, roll, tmp,
                     )
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
                 } else if (flash > 0f) {

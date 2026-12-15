@@ -266,8 +266,8 @@ object Presets {
         saturation = 0.97f,
         shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
-        // wide-angle flash tube falloff at the corners
-        vignette = 0.28f,
+        // gentle wide-angle flash tube falloff at the corners
+        vignette = 0.20f,
         // restrained noise so lifted dark shadows stay clean
         grain = 0.036f,
         chromaNoise = 0.020f,

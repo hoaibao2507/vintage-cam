@@ -690,7 +690,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform4f(
                 u("uRelight"), sc.relight, sc.relightSubj, sc.relightBg, sc.relightHot,
             )
-            GLES20.glUniform2f(u("uRelightExtra"), sc.relightVeil, sc.relightRoll)
+            GLES20.glUniform3f(u("uRelightExtra"), sc.relightVeil, sc.relightRoll, sc.relightSkyGuard)
             GLES20.glUniform2f(u("uSkinEnhance"), sc.skinLift, sc.skinFresh)
             GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
@@ -1062,7 +1062,7 @@ uniform float uKnee;
 uniform float uShoulder;
 uniform vec3 uFlash;
 uniform vec4 uRelight;
-uniform vec2 uRelightExtra;
+uniform vec3 uRelightExtra;
 uniform vec2 uSkinEnhance;
 uniform vec3 uSubject;
 uniform vec2 uMicroX;
@@ -1156,19 +1156,21 @@ float lightAt(vec2 uv) {
     return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
-// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightGain / relightPixel).
+// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
+// Broad spread gated away from bright sky so there is no floating round spotlight dome.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
-    float d = length(p - s) / (uSubject.z * 1.25);
+    float d = length(p - s) / (uSubject.z * 1.65);
     float bell = exp(-0.5 * d * d);
-    float bg = uRelight.z * (0.72 + 0.36 * bell);
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, luma(c)));
+    float bg = uRelight.z;
     float fg = uRelight.y * (1.0 + uRelight.w * bell);
-    float gain = bell <= 0.001 ? bg : (bell >= 0.999 ? fg : bg * pow(fg / bg, bell));
-    vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * bell, vec3(0.0));
+    float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
+    vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
     float lMax = max(lin.r, max(lin.g, lin.b));
-    float rAt = uRelightExtra.y * bell;
+    float rAt = uRelightExtra.y * w;
     float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * gain / (1.0 + rAt * lMax * gain)) / lMax : gain;
     return pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
 }

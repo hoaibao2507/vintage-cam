@@ -238,20 +238,55 @@ class SceneTest {
         val nearSky = g(out, 85, 100) // ~6.5% outside the person's edge
         val farSky = g(out, 15, 20)
         assertTrue("lit face $litFace", litFace > 120)
-        assertTrue("sky darkened $farSky", farSky < 120)
+        assertTrue("sky darkened $farSky", farSky < g(px, 15, 20) - 60)
         assertTrue("no glowing halo near edge: nearSky=$nearSky farSky=$farSky", nearSky <= farSky + 30)
     }
 
     @Test
     fun flashPlusManualAimMovesCone() {
         val w = 300; val h = 200
-        val px = flat(w, h, rgb(0.20f, 0.20f, 0.20f))
+        // left half has a dark object on a uniform dark room, right half is brighter background
+        val px = IntArray(w * h) { i ->
+            val x = i % w
+            if (x < 120) rgb(0.22f, 0.22f, 0.22f) else rgb(0.28f, 0.28f, 0.28f)
+        }
         val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
         val scene = SceneAnalyzer.analyze(px, w, h, look, mask = null, aimX = 0.20f, aimY = 0.50f)
         assertEquals(0.20f, scene.subjectX, 0.01f)
         VintageEngine.process(px, w, h, look, seed = 1, parallel = false, scene = scene)
         fun g(x: Int, y: Int) = (px[y * w + x] shr 8) and 0xff
-        assertTrue("aimed left ${g(60, 100)} vs right ${g(260, 100)}", g(60, 100) > g(260, 100) + 50)
+        assertTrue("aimed left ${g(60, 100)} vs right ${g(260, 100)}", g(60, 100) > g(260, 100) + 40)
+    }
+
+    @Test
+    fun geodesicTapMaskStopsAtSkyEdge() {
+        val w = 200; val h = 160
+        // dark object on the left/bottom, bright sky on the right/top
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            if (x in 40..100 && y in 50..130) rgb(0.22f, 0.17f, 0.15f) else rgb(0.75f, 0.85f, 0.95f)
+        }
+        val m = SceneAnalyzer.regionMaskFromSeed(px, w, h, 0.35f, 0.55f)
+        assertTrue("inside object ${m.sample(0.35f, 0.55f)}", m.sample(0.35f, 0.55f) > 0.7f)
+        assertTrue("in bright sky ${m.sample(0.75f, 0.25f)}", m.sample(0.75f, 0.25f) < 0.15f)
+    }
+
+    @Test
+    fun unmaskedSkyGuardAvoidsBrightSkyDome() {
+        val w = 240; val h = 180
+        val px = IntArray(w * h) { i ->
+            val y = i / w
+            if (y < 90) rgb(0.78f, 0.86f, 0.95f) else rgb(0.24f, 0.18f, 0.15f)
+        }
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask = null)
+        assertTrue("skyGuard ${scene.relightSkyGuard}", scene.relightSkyGuard > 0.7f)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 8) and 0xff
+        // dark lower subject lifted, bright upper center sky not boosted into a dome
+        assertTrue("subject lifted ${g(out, 120, 120)} vs ${g(px, 120, 120)}", g(out, 120, 120) > g(px, 120, 120) + 25)
+        assertTrue("upper sky not brighter than original: ${g(out, 120, 40)} vs ${g(px, 120, 40)}", g(out, 120, 40) < g(px, 120, 40))
     }
 
     @Test
