@@ -690,7 +690,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform4f(
                 u("uRelight"), sc.relight, sc.relightSubj, sc.relightBg, sc.relightHot,
             )
-            GLES20.glUniform3f(u("uRelightExtra"), sc.relightVeil, sc.relightRoll, sc.relightSkyGuard)
+            GLES20.glUniform3f(u("uRelightExtra"), sc.relightFill, sc.relightRoll, sc.relightSkyGuard)
             GLES20.glUniform2f(u("uSkinEnhance"), sc.skinLift, sc.skinFresh)
             GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
@@ -1156,7 +1156,7 @@ float lightAt(vec2 uv) {
     return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
-// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
+// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain / relightPixel).
 // Broad spread gated away from bright sky so there is no floating round spotlight dome.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
@@ -1164,15 +1164,20 @@ vec3 relightAt(vec3 c, vec2 uv) {
     vec2 s = uSubject.xy * uViewSize / ls;
     float d = length(p - s) / (uSubject.z * 1.65);
     float bell = exp(-0.5 * d * d);
-    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, luma(c)));
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.55, 0.78, luma(c)));
     float bg = uRelight.z;
     float fg = uRelight.y * (1.0 + uRelight.w * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
-    vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
+    vec3 lin = pow(max(c, vec3(1e-5)), vec3(2.2));
     float lMax = max(lin.r, max(lin.g, lin.b));
     float rAt = uRelightExtra.y * w;
     float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * gain / (1.0 + rAt * lMax * gain)) / lMax : gain;
-    return pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
+    vec3 outC = pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
+    if (uRelightExtra.x > 0.0 && w > 0.001) {
+        float l = luma(outC);
+        outC *= 1.0 + uRelightExtra.x * w * (1.0 - smoothstep(0.28, 0.72, l)) * smoothstep(0.03, 0.11, l);
+    }
+    return outC;
 }
 
 // Adaptive face lift and anti-sallow skin radiance (Scene.enhanceSkin).
