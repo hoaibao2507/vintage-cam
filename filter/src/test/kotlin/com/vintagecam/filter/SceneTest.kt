@@ -193,6 +193,84 @@ class SceneTest {
         assertEquals(m.coverage, (0 until 100).sumOf { i -> (0 until 100).sumOf { j -> m.near((i + 0.5f) / 100, (j + 0.5f) / 100).toDouble() } }.toFloat() / 10000f, 0.02f)
     }
 
+    @Test
+    fun flashPlusRelightsDarkPortraitAndDarkensBackground() {
+        val w = 300; val h = 240
+        // dark indoor photo: dim background and dim skin in the middle
+        val px = flat(w, h, rgb(0.18f, 0.18f, 0.18f))
+        val darkSkin = rgb(0.24f, 0.18f, 0.14f)
+        for (y in 40 until 210) for (x in 100 until 200) px[y * w + x] = darkSkin
+        val mask = SubjectMask(60, 48, FloatArray(60 * 48) { i ->
+            val mx = i % 60; val my = i / 60
+            if (mx in 20..39 && my in 8..41) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        assertTrue("relight ${scene.relight}", scene.relight > 0.99f)
+        assertTrue("subjGain ${scene.relightSubj}", scene.relightSubj > 3f)
+        assertTrue("bgGain ${scene.relightBg}", scene.relightBg < 0.5f)
+
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 8) and 0xff
+        // subject face lifted clearly, background darkened
+        assertTrue("lit face ${g(out, 150, 90)}", g(out, 150, 90) > g(px, 150, 90) + 70)
+        assertTrue("dark bg ${g(out, 20, 20)}", g(out, 20, 20) < g(px, 20, 20) - 10)
+    }
+
+    @Test
+    fun flashPlusRescuesBacklitSubjectWithoutSkyHalo() {
+        val w = 300; val h = 240
+        // bright backlit sky (0.90) with dark shadowed person in the middle (0.18)
+        val px = flat(w, h, rgb(0.88f, 0.90f, 0.94f))
+        val shadowSkin = rgb(0.23f, 0.17f, 0.13f)
+        for (y in 48 until 220) for (x in 105 until 195) px[y * w + x] = shadowSkin
+        val mask = SubjectMask(60, 48, FloatArray(60 * 48) { i ->
+            val mx = i % 60; val my = i / 60
+            if (mx in 21..38 && my in 10..43) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 8) and 0xff
+        val litFace = g(out, 150, 100)
+        val nearSky = g(out, 85, 100) // ~6.5% outside the person's edge
+        val farSky = g(out, 15, 20)
+        assertTrue("lit face $litFace", litFace > 120)
+        assertTrue("sky darkened $farSky", farSky < 120)
+        assertTrue("no glowing halo near edge: nearSky=$nearSky farSky=$farSky", nearSky <= farSky + 30)
+    }
+
+    @Test
+    fun flashPlusManualAimMovesCone() {
+        val w = 300; val h = 200
+        val px = flat(w, h, rgb(0.20f, 0.20f, 0.20f))
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask = null, aimX = 0.20f, aimY = 0.50f)
+        assertEquals(0.20f, scene.subjectX, 0.01f)
+        VintageEngine.process(px, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(x: Int, y: Int) = (px[y * w + x] shr 8) and 0xff
+        assertTrue("aimed left ${g(60, 100)} vs right ${g(260, 100)}", g(60, 100) > g(260, 100) + 50)
+    }
+
+    @Test
+    fun flashPlusProtectsAlreadyBrightSubject() {
+        val w = 240; val h = 240
+        val px = flat(w, h, rgb(0.45f, 0.45f, 0.45f))
+        for (y in 60 until 180) for (x in 80 until 160) px[y * w + x] = rgb(0.84f, 0.65f, 0.52f)
+        val mask = SubjectMask(24, 24, FloatArray(24 * 24) { i ->
+            val mx = i % 24; val my = i / 24
+            if (mx in 8..15 && my in 6..17) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        assertTrue("subjGain ${scene.relightSubj}", scene.relightSubj in 1.15f..1.6f)
+        VintageEngine.process(px, w, h, look, seed = 1, parallel = false, scene = scene)
+        val r = (px[120 * w + 120] shr 16) and 0xff
+        assertTrue("not blown out: r=$r", r in 180..248)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)

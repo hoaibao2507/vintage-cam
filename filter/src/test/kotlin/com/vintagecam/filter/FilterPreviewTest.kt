@@ -384,6 +384,98 @@ class FilterPreviewTest {
         ImageIO.write(sheet, "jpg", File(outDir, "smart_compare.jpg"))
     }
 
+    /**
+     * Visual test for FLASH+ vs FLASH on normal, underexposed dark, and backlit photos.
+     * Written to `samples/out/flash_plus_compare.jpg`.
+     */
+    @Test
+    fun renderFlashPlusComparison() {
+        val photos = samplesDir.listFiles { f -> f.extension.lowercase() in setOf("jpg", "jpeg", "png") }
+            ?.sortedBy { it.name }.orEmpty()
+        if (photos.isEmpty()) return
+        val outDir = File(samplesDir, "out").apply { mkdirs() }
+
+        val rows = mutableListOf<Triple<String, BufferedImage, SubjectMask?>>()
+        photos.forEach { file ->
+            val src = scaleToLongSide(ImageIO.read(file), 1000)
+            rows += Triple(file.nameWithoutExtension, src, null)
+            if (file.name.startsWith("portrait")) {
+                // Dark underexposed version (-2.7 stops in linear light)
+                rows += Triple("${file.nameWithoutExtension} DARK", darkenLinear(src, 0.15f), centerPersonMask(src.width, src.height))
+                // Backlit version: bright background + shadowed center subject
+                rows += Triple("${file.nameWithoutExtension} BACKLIT", makeBacklit(src), centerPersonMask(src.width, src.height))
+            }
+        }
+
+        val cell = 380
+        val columns = listOf("ORIGINAL", "FLASH (old)", "FLASH+ (new)")
+        val sheet = BufferedImage(columns.size * cell, rows.size * cell + 30, BufferedImage.TYPE_INT_RGB)
+        val g = sheet.createGraphics()
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        g.color = Color(20, 20, 20); g.fillRect(0, 0, sheet.width, sheet.height)
+        g.color = Color.WHITE; g.font = Font(Font.MONOSPACED, Font.BOLD, 16)
+        columns.forEachIndexed { i, name -> g.drawString(name, i * cell + 8, 21) }
+
+        rows.forEachIndexed { row, (_, src, mask) ->
+            val w = src.width; val h = src.height
+            val base = src.getRGB(0, 0, w, h, null, 0, w)
+            drawCell(g, src, 0, row, cell)
+            listOf(Presets.FLASH, Presets.FLASH_PLUS).forEachIndexed { idx, preset ->
+                val px = base.copyOf()
+                val look = Look(preset)
+                val scene = SceneAnalyzer.analyze(px, w, h, look, mask = mask)
+                VintageEngine.process(px, w, h, look, seed = 7, parallel = true, scene = scene)
+                val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+                img.setRGB(0, 0, w, h, px, 0, w)
+                drawCell(g, img, idx + 1, row, cell)
+            }
+        }
+        g.dispose()
+        ImageIO.write(sheet, "jpg", File(outDir, "flash_plus_compare.jpg"))
+    }
+
+    private fun darkenLinear(src: BufferedImage, factor: Float): BufferedImage {
+        val w = src.width; val h = src.height
+        val px = src.getRGB(0, 0, w, h, null, 0, w)
+        for (i in px.indices) {
+            val c = px[i]
+            val r = Scene.toSrgb(Scene.toLinear8((c shr 16) and 0xff) * factor)
+            val g = Scene.toSrgb(Scene.toLinear8((c shr 8) and 0xff) * factor)
+            val b = Scene.toSrgb(Scene.toLinear8(c and 0xff) * factor)
+            px[i] = VintageEngine.pack(r, g, b)
+        }
+        return BufferedImage(w, h, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, w, h, px, 0, w) }
+    }
+
+    private fun makeBacklit(src: BufferedImage): BufferedImage {
+        val w = src.width; val h = src.height
+        val px = src.getRGB(0, 0, w, h, null, 0, w)
+        val m = centerPersonMask(w, h)
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            val c = px[i]
+            val wSubj = m.tight((x + 0.5f) / w, (y + 0.5f) / h)
+            val factor = 1.0f + (0.14f - 1.0f) * wSubj
+            val r = Scene.toSrgb(Scene.toLinear8((c shr 16) and 0xff) * factor + 0.002f * wSubj)
+            val g = Scene.toSrgb(Scene.toLinear8((c shr 8) and 0xff) * factor + 0.002f * wSubj)
+            val b = Scene.toSrgb(Scene.toLinear8(c and 0xff) * factor + 0.003f * wSubj)
+            px[i] = VintageEngine.pack(r, g, b)
+        }
+        return BufferedImage(w, h, BufferedImage.TYPE_INT_RGB).apply { setRGB(0, 0, w, h, px, 0, w) }
+    }
+
+    private fun centerPersonMask(w: Int, h: Int): SubjectMask {
+        val mw = 80; val mh = 80
+        return SubjectMask(mw, mh, FloatArray(mw * mh) { i ->
+            val u = (i % mw + 0.5f) / mw
+            val v = (i / mw + 0.5f) / mh
+            val dx = (u - 0.5f) / 0.22f
+            val dy = (v - 0.62f) / 0.42f
+            if (dx * dx + dy * dy <= 1f) 1f else 0f
+        })
+    }
+
     private fun gradient(w: Int, h: Int) = IntArray(w * h) { i ->
         val x = i % w; val y = i / w
         (0xff shl 24) or ((x * 255 / (w - 1)) shl 16) or ((y * 255 / (h - 1)) shl 8) or ((x + y) % 256)

@@ -3,10 +3,14 @@ package com.vintagecam.app.ui
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -44,13 +49,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vintagecam.app.camera.PhotoDeveloper
@@ -58,6 +69,7 @@ import com.vintagecam.app.camera.SubjectFinder
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
 import com.vintagecam.filter.Preset
+import com.vintagecam.filter.SubjectMask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +80,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Long side of the big preview and of the base it is rendered from. */
@@ -97,28 +110,57 @@ fun ImportFlow(
     val scope = rememberCoroutineScope()
     val first = uris.first()
     var chosen by remember { mutableStateOf(startPreset) }
+    val intensities = remember { mutableStateMapOf<String, Float>() }
+    val chosenIntensity = intensities[chosen.id] ?: settings.intensityFor(chosen.id)
+    val chosenLook = remember(chosen, chosenIntensity, settings) {
+        settings.look(chosen).copy(intensity = chosenIntensity)
+    }
+    val hasFlash = chosen.flashRelight > 0f || chosen.flash > 0f
+    var aim by remember(first) { mutableStateOf<Offset?>(null) }
+    var previewBoxSize by remember { mutableStateOf(IntSize(1, 1)) }
     /** One render at a time: the previews share the CPU with each other and with the camera. */
     val renderLock = remember { Mutex() }
 
     var base by remember { mutableStateOf<Bitmap?>(null) }
+    var baseImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var baseFailed by remember { mutableStateOf(false) }
+    var mask by remember { mutableStateOf<SubjectMask?>(null) }
+    var maskReady by remember { mutableStateOf(false) }
     LaunchedEffect(first) {
-        base = withContext(Dispatchers.IO) {
+        maskReady = false
+        mask = null
+        val decoded = withContext(Dispatchers.IO) {
             runCatching { PhotoDeveloper.decodeImport(context, first, PREVIEW_SIDE) }.getOrNull()
         }
-        if (base == null) baseFailed = true
+        base = decoded
+        baseImg = decoded?.asImageBitmap()
+        if (decoded == null) {
+            baseFailed = true
+            maskReady = true
+        } else {
+            mask = withContext(Dispatchers.Default) {
+                runCatching { subjects.find(decoded) }.getOrNull()
+            }
+            maskReady = true
+        }
     }
 
     // the chosen look, large; the previous picture stays up while the next one renders
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var rendering by remember { mutableStateOf(false) }
-    LaunchedEffect(base, chosen) {
+    LaunchedEffect(base, maskReady, chosenLook, aim) {
         val b = base ?: return@LaunchedEffect
+        if (!maskReady) return@LaunchedEffect
         rendering = true
-        val look = settings.look(chosen)
+        val curAim = if (hasFlash) aim else null
         val out = renderLock.withLock {
             withContext(Dispatchers.Default) {
-                runCatching { PhotoDeveloper.previewImport(context, first, b, look, stamp, subjects) }.getOrNull()
+                runCatching {
+                    PhotoDeveloper.previewImport(
+                        context, first, b, chosenLook, stamp,
+                        cachedMask = mask, aimX = curAim?.x, aimY = curAim?.y,
+                    )
+                }.getOrNull()
             }
         }
         out?.let { preview = it.asImageBitmap() }
@@ -127,15 +169,18 @@ fun ImportFlow(
 
     // every look, small, starting with the chosen one
     val thumbs = remember { mutableStateMapOf<String, ImageBitmap>() }
-    LaunchedEffect(base) {
+    LaunchedEffect(base, maskReady) {
         val b = base ?: return@LaunchedEffect
+        if (!maskReady) return@LaunchedEffect
         val s = THUMB_SIDE.toFloat() / max(b.width, b.height)
         val small = Bitmap.createScaledBitmap(b, max(1, (b.width * s).roundToInt()), max(1, (b.height * s).roundToInt()), true)
         val order = listOf(startPreset) + presets.filter { it.id != startPreset.id }
         for (p in order) {
             val t = renderLock.withLock {
                 withContext(Dispatchers.Default) {
-                    runCatching { PhotoDeveloper.previewImport(context, first, small, settings.look(p), null) }.getOrNull()
+                    runCatching {
+                        PhotoDeveloper.previewImport(context, first, small, settings.look(p), null, cachedMask = mask)
+                    }.getOrNull()
                 }
             }
             t?.let { thumbs[p.id] = it.asImageBitmap() }
@@ -148,10 +193,11 @@ fun ImportFlow(
     var stopping by remember { mutableStateOf(false) }
 
     fun start() {
-        val look = settings.look(chosen)
+        val look = chosenLook
         val longSide = settings.resolution.longSide
         val quality = settings.jpeg.value
         val saveTo = settings.saveTo
+        val curAim = if (hasFlash) aim else null
         job = scope.launch {
             var saved = 0
             var failed = 0
@@ -163,6 +209,7 @@ fun ImportFlow(
                         runCatching {
                             PhotoDeveloper.importPhoto(
                                 context, uri, look, stamp, longSide, quality, saveTo.relativePath, subjects,
+                                aimX = curAim?.x, aimY = curAim?.y,
                             )
                         }.getOrNull()
                     }
@@ -186,6 +233,8 @@ fun ImportFlow(
     }
 
     val working = job != null
+    val compareInteraction = remember { MutableInteractionSource() }
+    val comparing by compareInteraction.collectIsPressedAsState()
     BackHandler {
         if (!working) onFinish(null)
         else if (!stopping) { stopping = true; job?.cancel() }
@@ -207,28 +256,88 @@ fun ImportFlow(
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text("Áp màu cho ảnh có sẵn", style = UiLabel.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
+                    val sub = when {
+                        hasFlash && uris.size == 1 -> "Chạm ảnh để chọn điểm đánh flash"
+                        uris.size == 1 -> "1 ảnh · xem trước bên dưới"
+                        else -> "${uris.size} ảnh · xem trước ảnh đầu tiên"
+                    }
+                    Text(sub, style = UiCaption)
+                }
+                if (hasFlash && aim != null && !working) {
+                    GlassChip("Tự động", icon = Icons.Outlined.FlashOn) { aim = null }
+                    Spacer(Modifier.width(6.dp))
+                }
+                if (preview != null && baseImg != null) {
                     Text(
-                        if (uris.size == 1) "1 ảnh · xem trước bên dưới" else "${uris.size} ảnh · xem trước ảnh đầu tiên",
-                        style = UiCaption,
+                        "Gốc",
+                        style = UiLabel.copy(color = if (comparing) OnAccent else TextPrimary),
+                        modifier = Modifier
+                            .glass(RoundedCornerShape(50), if (comparing) GlassTone.SOLID else GlassTone.CLEAR)
+                            .clickable(interactionSource = compareInteraction, indication = null, onClick = {})
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
                     )
                 }
             }
 
             // the picture with the chosen look
             Box(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .onSizeChanged { previewBoxSize = it }
+                    .pointerInput(hasFlash, working, base) {
+                        if (!hasFlash || working) return@pointerInput
+                        detectTapGestures { offset ->
+                            val b = base ?: return@detectTapGestures
+                            val bw = previewBoxSize.width.toFloat()
+                            val bh = previewBoxSize.height.toFloat()
+                            val s = min(bw / b.width, bh / b.height)
+                            val dw = b.width * s
+                            val dh = b.height * s
+                            val left = (bw - dw) * 0.5f
+                            val top = (bh - dh) * 0.5f
+                            val u = (offset.x - left) / dw
+                            val v = (offset.y - top) / dh
+                            if (u in 0f..1f && v in 0f..1f) aim = Offset(u, v)
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
-                val img = preview
+                val img = if (comparing) baseImg else preview
                 when {
                     img != null -> Image(
                         bitmap = img,
-                        contentDescription = "Xem trước ${chosen.name}",
+                        contentDescription = if (comparing) "Ảnh gốc" else "Xem trước ${chosen.name}",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(18.dp)),
                     )
                     baseFailed -> Text("Không mở được ảnh để xem trước", style = UiLabel.copy(color = TextSecondary))
                     else -> CircularProgressIndicator(color = Accent, strokeWidth = 2.dp, modifier = Modifier.size(28.dp))
+                }
+                if (!comparing && hasFlash && aim != null && base != null) {
+                    val b = base!!
+                    val curAim = aim!!
+                    Canvas(Modifier.fillMaxSize()) {
+                        val s = min(size.width / b.width, size.height / b.height)
+                        val dw = b.width * s
+                        val dh = b.height * s
+                        val cx = (size.width - dw) * 0.5f + curAim.x * dw
+                        val cy = (size.height - dh) * 0.5f + curAim.y * dh
+                        drawCircle(Accent.copy(alpha = 0.85f), radius = 14.dp.toPx(), center = Offset(cx, cy), style = Stroke(1.5.dp.toPx()))
+                        drawCircle(Accent, radius = 3.dp.toPx(), center = Offset(cx, cy))
+                    }
+                }
+                if (comparing) {
+                    Text(
+                        "ẢNH GỐC",
+                        style = UiLabel.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.2.sp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .glass(RoundedCornerShape(50), GlassTone.DARK)
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
                 }
                 if (rendering && img != null) {
                     CircularProgressIndicator(
@@ -245,14 +354,34 @@ fun ImportFlow(
                 state = listState,
                 contentPadding = PaddingValues(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
             ) {
                 items(presets, key = { it.id }) { p ->
                     LookThumb(p, thumbs[p.id], selected = p.id == chosen.id, enabled = !working) { chosen = p }
                 }
             }
 
-            Box(Modifier.fillMaxWidth().padding(16.dp)) {
+            // strength slider for fine-tuning on the imported picture
+            if (!working) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(if (hasFlash) "Flash" else "Màu", style = UiCaption, modifier = Modifier.width(38.dp))
+                    GlassSlider(
+                        value = chosenIntensity,
+                        onValueChange = { v -> intensities[chosen.id] = (v * 20).roundToInt() / 20f },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "${(chosenIntensity * 100).roundToInt()}%",
+                        style = Spec.copy(color = Accent, textAlign = TextAlign.End),
+                        modifier = Modifier.width(42.dp),
+                    )
+                }
+            }
+
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
                 if (!working) {
                     GlassButton(
                         "Áp ${chosen.name} cho ${uris.size} ảnh",

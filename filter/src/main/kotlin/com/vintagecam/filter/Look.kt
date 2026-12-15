@@ -61,6 +61,9 @@ data class Look(
     /** Strength of the preset's simulated flash ([Preset.flash]), scaled by [intensity]. */
     val flashAmount: Float get() = preset.flash * intensity
 
+    /** Strength of the preset's relight flash ([Preset.flashRelight]), scaled by [intensity]. */
+    val relightAmount: Float get() = preset.flashRelight * intensity
+
     /**
      * Size of a colour-noise blotch in pixels for an image whose long side is [longSide]: CCD
      * colour noise comes in soft blotches a few pixels wide, coarser than the luma grain.

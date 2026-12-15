@@ -18,6 +18,7 @@ class LookTest {
                 assertEquals(0f, o.microK, 0f)
                 assertEquals(0f, o.aberration, 0f)
                 assertEquals(0f, o.flashAmount, 0f)
+                assertEquals(0f, o.relightAmount, 0f)
                 assertEquals(0f, o.vignetteAmount(), 0f)
                 assertEquals(0f, o.glowAmount(), 0f)
                 assertEquals(0f, o.grainAmount(1440), 0f)

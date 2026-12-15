@@ -687,6 +687,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glUniform3f(
                 u("uFlash"), Scene.FLASH_LIFT * sc.flash, Scene.FLASH_DROP * sc.flash, Scene.FLASH_HOT * sc.flash,
             )
+            GLES20.glUniform4f(
+                u("uRelight"), sc.relight, sc.relightSubj, sc.relightBg, sc.relightHot,
+            )
+            GLES20.glUniform1f(u("uRelightVeil"), sc.relightVeil)
             GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
             GLES20.glUniform2f(u("uMicroY"), microY[0], microY[1])
@@ -1056,6 +1060,8 @@ uniform float uSkinGuard;
 uniform float uKnee;
 uniform float uShoulder;
 uniform vec3 uFlash;
+uniform vec4 uRelight;
+uniform float uRelightVeil;
 uniform vec3 uSubject;
 uniform vec2 uMicroX;
 uniform vec2 uMicroY;
@@ -1148,16 +1154,31 @@ float lightAt(vec2 uv) {
     return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
 }
 
+// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightGain) around the centred
+// stand-in subject. uRelight = (strength, subjGain, bgGain, hotGain).
+vec3 relightAt(vec3 c, vec2 uv) {
+    float ls = max(uViewSize.x, uViewSize.y);
+    vec2 p = uv * uViewSize / ls;
+    vec2 s = uSubject.xy * uViewSize / ls;
+    float d = length(p - s) / (uSubject.z * 1.30);
+    float bell = exp(-0.5 * d * d);
+    float bg = uRelight.z * (0.72 + 0.58 * bell);
+    float fg = uRelight.y * (1.0 + uRelight.w * bell);
+    float gain = bell <= 0.001 ? bg : (bell >= 0.999 ? fg : bg * pow(fg / bg, bell));
+    vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightVeil * bell, vec3(0.0)) * gain;
+    return pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
+}
+
 // The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light, then
 // the highlight shoulder on the brightest channel. One factor for all channels keeps the hue.
 vec3 adapt(vec3 c, vec2 uv) {
-    float k = uFlash.y > 0.0 ? lightAt(uv) : 1.0;
-    float top = max(c.r, max(c.g, c.b)) * k;
+    vec3 outC = uRelight.x > 0.0 ? relightAt(c, uv) : (uFlash.y > 0.0 ? c * lightAt(uv) : c);
+    float top = max(outC.r, max(outC.g, outC.b));
     if (uShoulder > 0.0 && top > uKnee) {
         float d = top - uKnee;
-        k *= (uKnee + d / (1.0 + uShoulder * d)) / top;
+        outC *= (uKnee + d / (1.0 + uShoulder * d)) / top;
     }
-    return c * k;
+    return outC;
 }
 
 // The preset's colour pipeline, baked into a 3D LUT on the CPU (ColorGrade): one lookup.

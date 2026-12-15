@@ -16,6 +16,7 @@ import com.vintagecam.filter.Look
 import com.vintagecam.filter.Scene
 import com.vintagecam.filter.SceneAnalyzer
 import com.vintagecam.filter.StampColor
+import com.vintagecam.filter.SubjectMask
 import com.vintagecam.filter.ToneMatch
 import com.vintagecam.filter.VintageEngine
 import java.io.ByteArrayOutputStream
@@ -100,9 +101,12 @@ object PhotoDeveloper {
         tone: IntArray?,
         subjects: SubjectFinder?,
         flashFired: Boolean,
+        cachedMask: SubjectMask? = null,
+        aimX: Float? = null,
+        aimY: Float? = null,
     ): Scene {
-        if (!look.smart && (flashFired || look.flashAmount <= 0f)) return Scene.NONE
-        val mask = subjects?.find(bitmap)
+        if (!look.smart && (flashFired || (look.flashAmount <= 0f && look.relightAmount <= 0f))) return Scene.NONE
+        val mask = cachedMask ?: subjects?.find(bitmap)
         // the statistics are sampled sparsely anyway: a small copy is plenty
         val s = min(1f, SCENE_SIDE.toFloat() / max(bitmap.width, bitmap.height))
         val small = if (s < 1f) {
@@ -116,7 +120,7 @@ object PhotoDeveloper {
         small.getPixels(px, 0, w, 0, 0, w, h)
         if (small !== bitmap) small.recycle()
         tone?.let { ToneMatch.apply(px, it) }
-        return SceneAnalyzer.analyze(px, w, h, look, mask, flashFired)
+        return SceneAnalyzer.analyze(px, w, h, look, mask, flashFired, aimX, aimY)
     }
 
     /**
@@ -201,12 +205,16 @@ object PhotoDeveloper {
         jpegQuality: Int,
         folder: String,
         subjects: SubjectFinder? = null,
+        aimX: Float? = null,
+        aimY: Float? = null,
     ): VintageCamera.Shot {
         val argb = decodeImport(context, uri, longSide)
         // The original's real time: stamped on the picture (unless the user picked a custom date)
         // and kept in the saved file's EXIF, so the copy sorts next to the original in any gallery.
         val original = exifDateTime(context, uri)
-        val scene = sceneOf(argb, look, null, subjects, flashFired = exifFlashFired(context, uri))
+        // Explicit flash relight on an import always runs even if EXIF says a weak fill flash fired.
+        val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
+        val scene = sceneOf(argb, look, null, subjects, flashFired = fired, aimX = aimX, aimY = aimY)
         return develop(
             context, argb, look, importStamp(stamp, original), jpegQuality, folder,
             prefix = IMPORT_PREFIX, taken = original ?: LocalDateTime.now(), scene = scene,
@@ -224,9 +232,16 @@ object PhotoDeveloper {
         look: Look,
         stamp: VintageCamera.Stamp?,
         subjects: SubjectFinder? = null,
+        cachedMask: SubjectMask? = null,
+        aimX: Float? = null,
+        aimY: Float? = null,
     ): Bitmap {
         val copy = base.copy(Bitmap.Config.ARGB_8888, true)
-        val scene = sceneOf(copy, look, null, subjects, flashFired = exifFlashFired(context, uri))
+        val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
+        val scene = sceneOf(
+            copy, look, null, subjects, flashFired = fired,
+            cachedMask = cachedMask, aimX = aimX, aimY = aimY,
+        )
         return render(copy, look, importStamp(stamp, exifDateTime(context, uri)), scene = scene)
     }
 

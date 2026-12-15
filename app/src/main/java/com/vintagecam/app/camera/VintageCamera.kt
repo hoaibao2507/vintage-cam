@@ -489,7 +489,7 @@ class VintageCamera(private val context: Context) {
             .getOrDefault(Scene.NONE)
         val prev = viewScene
         val next = if (prev === Scene.NONE || fresh === Scene.NONE) fresh
-        else SceneAnalyzer.withTop(lk, fresh, prev.top + (fresh.top - prev.top) * SCENE_EASE)
+        else SceneAnalyzer.ease(lk, prev, fresh, SCENE_EASE)
         viewScene = next
         sceneTarget?.scene = next
     }

@@ -82,6 +82,12 @@ class Preset(
      * falling off behind it, a soft hot spot. 0 = no flash light. Skipped when the real flash fired.
      */
     val flash: Float = 0f,
+    /**
+     * Strong flash relighting for dark or backlit photos, 0..1 (see [Scene]): meters flash
+     * power to the subject in linear light, drops the surroundings deeply, and feathers tightly
+     * to the person mask so bright skies don't form a halo. 0 = off.
+     */
+    val flashRelight: Float = 0f,
     /** When set, colour comes from this imported 3D LUT instead of the parameters above. */
     val lut: Lut3D? = null,
 ) {
@@ -228,6 +234,49 @@ object Presets {
         aberration = 0.0008f,
         // the flash itself: subject lit, background falling off behind it
         flash = 1f,
+    )
+
+    /**
+     * Direct Xenon flash relighting for dark or backlit photos: turns an underexposed or
+     * silhouette shot into a camera-flash frame, bringing the subject up to clean daylight flash
+     * exposure while pushing the ambient background into deep falloff.
+     */
+    val FLASH_PLUS = Preset(
+        id = "flash_plus", name = "FLASH+",
+        exposure = 1.03f,
+        // clean Xenon daylight (~5500 K): neutral whites, slightly cool to counter ambient casts
+        wb = floatArrayOf(0.99f, 0.99f, 1.015f),
+        mixer = floatArrayOf(
+            1.03f, -0.02f, -0.01f,
+            -0.01f, 1.02f, -0.01f,
+            -0.01f, 0.02f, 0.99f,
+        ),
+        hues = HueTune(
+            red = HueBand(sat = -0.02f),
+            // flash-lit skin reads clean and even, slightly lifted rather than flushed
+            orange = HueBand(sat = -0.08f, lum = 0.02f),
+            yellow = HueBand(sat = -0.04f),
+            aqua = HueBand(hue = 6f, sat = -0.02f),
+            blue = HueBand(sat = 0.06f, lum = -0.06f),
+        ),
+        contrast = 0.42f,
+        gamma = 1.03f,
+        whitePoint = 0.95f,
+        blackLift = 0.008f,
+        saturation = 0.97f,
+        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
+        highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
+        // wide-angle flash tube falloff at the corners
+        vignette = 0.28f,
+        // restrained noise so lifted dark shadows stay clean
+        grain = 0.036f,
+        chromaNoise = 0.020f,
+        bloom = 0.22f,
+        bloomThreshold = 0.78f,
+        softness = 0.42f,
+        edgeSoftness = 0.26f,
+        aberration = 0.0007f,
+        flashRelight = 1f,
     )
 
     /**
@@ -617,7 +666,7 @@ object Presets {
         aberration = 0.0007f,
     )
 
-    val ALL = listOf(IXUS, FLASH, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, DIGI, MONO)
+    val ALL = listOf(IXUS, FLASH, FLASH_PLUS, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, DIGI, MONO)
 
     fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
 
