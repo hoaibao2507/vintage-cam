@@ -229,7 +229,7 @@ object Presets {
         bloom = 0.26f,
         bloomThreshold = 0.76f,
         // crisper in the middle where the flash lands, soft corners
-        softness = 0.45f,
+        softness = 0.38f,
         edgeSoftness = 0.30f,
         aberration = 0.0008f,
         // the flash itself: subject lit, background falling off behind it
@@ -273,7 +273,7 @@ object Presets {
         chromaNoise = 0.020f,
         bloom = 0.22f,
         bloomThreshold = 0.78f,
-        softness = 0.42f,
+        softness = 0.36f,
         edgeSoftness = 0.26f,
         aberration = 0.0007f,
         flashRelight = 1f,
@@ -456,7 +456,7 @@ object Presets {
         bloom = 0.20f,
         bloomThreshold = 0.72f,
         // crisp edges with the in-camera sharpening's halo, softer corners at wide angle
-        softness = 0.42f,
+        softness = 0.36f,
         edgeSoftness = 0.28f,
         aberration = 0.0014f,
     )
@@ -613,9 +613,9 @@ object Presets {
         bloom = 0.22f,
         bloomThreshold = 0.82f,
         bloomTint = floatArrayOf(1.0f, 0.88f, 0.74f),
-        // soft enough for skin, still crisp enough for wide scenes
-        softness = 0.48f,
-        microContrast = 0.85f,
+        // crisp enough for eyes and hair while skinGuard keeps skin smooth
+        softness = 0.38f,
+        microContrast = 0.90f,
         edgeSoftness = 0.15f,
         aberration = 0.0005f,
     )

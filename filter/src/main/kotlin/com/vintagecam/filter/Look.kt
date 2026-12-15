@@ -92,7 +92,7 @@ data class Look(
     )
 
     companion object {
-        const val DEFAULT_SOFTNESS = 0.55f
+        const val DEFAULT_SOFTNESS = 0.40f
 
         /** Effective softness at which [softK] is zero: neither sharpened nor softened. */
         const val NEUTRAL_SOFTNESS = 0.8f / 1.8f

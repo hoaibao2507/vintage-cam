@@ -119,7 +119,7 @@ object VintageEngine {
      * scale the colour as a whole (all channels by one factor), so hues stay put.
      */
     private fun adaptiveColorPass(px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene) {
-        if (s.flash <= 0f && s.relight <= 0f) {
+        if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
             shoulderColorPass(px, w, y0, y1, look, s)
             return
         }
@@ -136,6 +136,8 @@ object VintageEngine {
         val bgGain = s.relightBg
         val hotGain = s.relightHot
         val veil = s.relightVeil
+        val skinLift = s.skinLift
+        val skinFresh = s.skinFresh
         val mask = s.mask
         val knee = s.knee
         val a = s.shoulder
@@ -149,32 +151,47 @@ object VintageEngine {
                 val r8 = (c shr 16) and 0xff
                 val g8 = (c shr 8) and 0xff
                 val b8 = c and 0xff
+                val u = (x + 0.5f) / w
+                val pxx = (x + 0.5f) * invLong
                 var ri: Float
                 var gi: Float
                 var bi: Float
+                var bell = -1f
                 if (relight > 0f) {
-                    val pxx = (x + 0.5f) * invLong
-                    val bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
-                    val tight = mask?.tight((x + 0.5f) / w, v) ?: bell
+                    bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
+                    val tight = mask?.tight(u, v) ?: bell
                     val gain = Scene.relightGain(bell, tight, subjGain, bgGain, hotGain)
                     val vSub = veil * tight
                     ri = Scene.toSrgb(max(Scene.toLinear8(r8) - vSub, 0f) * gain)
                     gi = Scene.toSrgb(max(Scene.toLinear8(g8) - vSub, 0f) * gain)
                     bi = Scene.toSrgb(max(Scene.toLinear8(b8) - vSub, 0f) * gain)
-                    val top = max(ri, max(gi, bi))
-                    if (top > knee && a > 0f) {
-                        val ks = Scene.shoulder(top, knee, a) / top
-                        ri *= ks; gi *= ks; bi *= ks
-                    }
+                } else if (flash > 0f) {
+                    ri = r8 * INV255
+                    gi = g8 * INV255
+                    bi = b8 * INV255
+                    val near = mask?.near(u, v) ?: -1f
+                    val k = Scene.light(pxx, py, sx, sy, s.subjectR, flash, near)
+                    ri *= k; gi *= k; bi *= k
                 } else {
                     ri = r8 * INV255
                     gi = g8 * INV255
                     bi = b8 * INV255
-                    val near = mask?.near((x + 0.5f) / w, v) ?: -1f
-                    var k = Scene.light((x + 0.5f) * invLong, py, sx, sy, s.subjectR, flash, near)
-                    val top = max(ri, max(gi, bi)) * k
-                    if (top > knee) k *= Scene.shoulder(top, knee, a) / top
-                    ri *= k; gi *= k; bi *= k
+                }
+                if (skinLift > 0f || skinFresh > 0f) {
+                    val pw = mask?.tight(u, v) ?: if (skinLift > 0f) {
+                        if (bell < 0f) {
+                            val dx = pxx - sx; val dy = py - sy
+                            val d = kotlin.math.sqrt(dx * dx + dy * dy) / (s.subjectR * Scene.REACH)
+                            kotlin.math.exp(-0.5f * d * d)
+                        } else bell
+                    } else 1f
+                    Scene.enhanceSkin(ri, gi, bi, pw, skinLift, skinFresh, tmp)
+                    ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
+                }
+                val top = max(ri, max(gi, bi))
+                if (top > knee && a > 0f) {
+                    val ks = Scene.shoulder(top, knee, a) / top
+                    ri *= ks; gi *= ks; bi *= ks
                 }
 
                 lut.sample(ri, gi, bi, tmp)

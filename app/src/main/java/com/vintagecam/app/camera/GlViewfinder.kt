@@ -691,6 +691,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 u("uRelight"), sc.relight, sc.relightSubj, sc.relightBg, sc.relightHot,
             )
             GLES20.glUniform1f(u("uRelightVeil"), sc.relightVeil)
+            GLES20.glUniform2f(u("uSkinEnhance"), sc.skinLift, sc.skinFresh)
             GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
             GLES20.glUniform2f(u("uMicroY"), microY[0], microY[1])
@@ -1062,6 +1063,7 @@ uniform float uShoulder;
 uniform vec3 uFlash;
 uniform vec4 uRelight;
 uniform float uRelightVeil;
+uniform vec2 uSkinEnhance;
 uniform vec3 uSubject;
 uniform vec2 uMicroX;
 uniform vec2 uMicroY;
@@ -1136,8 +1138,8 @@ float skinW(vec3 c) {
     float hue = (c.g - c.b) / d;
     float sat = d / c.r;
     return smoothstep(0.10, 0.22, hue) * (1.0 - smoothstep(0.70, 0.85, hue))
-         * smoothstep(0.10, 0.20, sat) * (1.0 - smoothstep(0.62, 0.78, sat))
-         * smoothstep(0.12, 0.28, c.r);
+         * smoothstep(0.07, 0.16, sat) * (1.0 - smoothstep(0.62, 0.78, sat))
+         * smoothstep(0.08, 0.22, c.r);
 }
 
 // The flash's light map at uv (Scene.light) around the centred stand-in subject: the viewfinder
@@ -1169,10 +1171,49 @@ vec3 relightAt(vec3 c, vec2 uv) {
     return pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
 }
 
-// The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light, then
-// the highlight shoulder on the brightest channel. One factor for all channels keeps the hue.
+// Adaptive face lift and anti-sallow skin radiance (Scene.enhanceSkin).
+vec3 enhanceSkin(vec3 c, float personW) {
+    float lift = uSkinEnhance.x;
+    float fresh = uSkinEnhance.y;
+    if (lift > 0.0 && personW > 0.001) {
+        float l = luma(c);
+        float sw0 = skinW(c);
+        float hlProtect = 1.0 - smoothstep(0.55, 0.85, l);
+        float darkToe = smoothstep(0.03, 0.14, l);
+        float k = 1.0 + lift * personW * (0.45 + 0.55 * sw0) * hlProtect * darkToe;
+        c *= k;
+    }
+    if (fresh > 0.0) {
+        float sw = skinW(c) * personW;
+        if (sw > 0.001) {
+            float l = luma(c);
+            float mid = 1.0 - smoothstep(0.58, 0.88, l);
+            float w = sw * fresh * mid;
+            c.r += w * (0.045 * (1.0 - l) + 0.015);
+            c.g += w * (0.022 * (1.0 - l));
+            c.b += w * (0.006 * (1.0 - l) - 0.010 * l);
+            float l2 = luma(c);
+            c = mix(vec3(l2), c, 1.0 + 0.14 * w);
+        }
+    }
+    return c;
+}
+
+// The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light,
+// adaptive skin enhancement, then the highlight shoulder on the brightest channel.
 vec3 adapt(vec3 c, vec2 uv) {
     vec3 outC = uRelight.x > 0.0 ? relightAt(c, uv) : (uFlash.y > 0.0 ? c * lightAt(uv) : c);
+    if (uSkinEnhance.x > 0.0 || uSkinEnhance.y > 0.0) {
+        float pw = 1.0;
+        if (uSkinEnhance.x > 0.0) {
+            float ls = max(uViewSize.x, uViewSize.y);
+            vec2 p = uv * uViewSize / ls;
+            vec2 s = uSubject.xy * uViewSize / ls;
+            float d = length(p - s) / (uSubject.z * 1.5);
+            pw = exp(-0.5 * d * d);
+        }
+        outC = enhanceSkin(outC, pw);
+    }
     float top = max(outC.r, max(outC.g, outC.b));
     if (uShoulder > 0.0 && top > uKnee) {
         float d = top - uKnee;

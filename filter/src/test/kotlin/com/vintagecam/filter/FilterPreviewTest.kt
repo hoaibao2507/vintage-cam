@@ -206,7 +206,8 @@ class FilterPreviewTest {
         // ...and the sum stays inside 0..1
         assertEquals(1f, Look(Presets.MEMORY, softness = 1f).effectiveSoftness, 1e-6f)
         assertEquals(0f, Look(Presets.CYBER, softness = 0f).effectiveSoftness, 1e-6f)
-        // CYBER sharpens at the default setting, MEMORY blurs
+        // IXUS and CYBER sharpen at the default setting, MEMORY blurs
+        assertTrue(Look(Presets.IXUS).softK > 0f)
         assertTrue(Look(Presets.CYBER).softK > 0f)
         assertTrue(Look(Presets.MEMORY).softK < 0f)
     }

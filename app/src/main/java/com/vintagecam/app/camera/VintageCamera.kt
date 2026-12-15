@@ -5,12 +5,16 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
 import android.util.Log
 import android.util.Range
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -373,16 +377,37 @@ class VintageCamera(private val context: Context) {
     }
 
     /**
-     * White balance, the exposure lock and the frame-rate cap go out together in one request:
-     * each call is a full set of our Camera2 options, so none can drop the others.
+     * White balance, face-priority metering (when auto WB and supported), the exposure lock and
+     * the frame-rate cap go out together in one request: each call is a full set of our Camera2
+     * options, so none can drop the others.
      */
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun applyInterop() {
         val cam = camera ?: return
         val range = frameRateRange(cam)
+        val c2Info = runCatching { Camera2CameraInfo.from(cam.cameraInfo) }.getOrNull()
+        val faceScene = wb == WhiteBalance.AUTO && c2Info
+            ?.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)
+            ?.contains(CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY) == true
+        val faceDetect = c2Info
+            ?.getCameraCharacteristic(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES)
+            ?.contains(CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE) == true
         // Under a maker's extension (bokeh) these options may be refused; the maker's own
         // white balance and frame rate then apply.
         runCatching {
             cam.cameraControl.applyCamera2InteropAsync {
+                if (faceScene) {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_USE_SCENE_MODE)
+                    setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CaptureRequest.CONTROL_SCENE_MODE_FACE_PRIORITY)
+                } else {
+                    setCaptureRequestOption(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                }
+                if (faceDetect) {
+                    setCaptureRequestOption(
+                        CaptureRequest.STATISTICS_FACE_DETECT_MODE,
+                        CaptureRequest.STATISTICS_FACE_DETECT_MODE_SIMPLE,
+                    )
+                }
                 setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.awbMode)
                 setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, _aeAfLocked.value)
                 if (range != null) setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range)

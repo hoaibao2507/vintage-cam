@@ -271,6 +271,64 @@ class SceneTest {
         assertTrue("not blown out: r=$r", r in 180..248)
     }
 
+    @Test
+    fun smartLookLiftsDarkSallowFaceWithoutTouchingScenery() {
+        val w = 240; val h = 240
+        // bright sky/landscape background with a dim, sallow face in the middle
+        val px = flat(w, h, rgb(0.60f, 0.72f, 0.85f))
+        val sallowFace = rgb(0.34f, 0.27f, 0.23f)
+        for (y in 60 until 180) for (x in 80 until 160) px[y * w + x] = sallowFace
+        val mask = SubjectMask(24, 24, FloatArray(24 * 24) { i ->
+            val mx = i % 24; val my = i / 24
+            if (mx in 8..15 && my in 6..17) 1f else 0f
+        })
+        val smartLook = Look(Presets.IXUS, grain = false, vignette = false, glow = false, smart = true)
+        val plainLook = smartLook.copy(smart = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, smartLook, mask)
+        assertTrue("skinLift ${scene.skinLift}", scene.skinLift > 0.3f)
+        assertTrue("skinFresh ${scene.skinFresh}", scene.skinFresh > 0.9f)
+
+        val smart = px.copyOf()
+        VintageEngine.process(smart, w, h, smartLook, seed = 1, parallel = false, scene = scene)
+        val plain = px.copyOf()
+        VintageEngine.process(plain, w, h, plainLook, seed = 1, parallel = false)
+
+        val fc = 120 * w + 120
+        val sr = (smart[fc] shr 16) and 0xff; val sg = (smart[fc] shr 8) and 0xff; val sb = smart[fc] and 0xff
+        val pr = (plain[fc] shr 16) and 0xff; val pg = (plain[fc] shr 8) and 0xff; val pb = plain[fc] and 0xff
+        assertTrue("brighter face: smartR=$sr plainR=$pr", sr > pr + 20)
+        assertTrue("fresher warmth: smart(${sr - sb}) > plain(${pr - pb})", (sr - sb) > (pr - pb) + 8)
+        assertTrue("balanced green: sg=$sg pg=$pg", sg > pg + 10)
+        // landscape sky far from person stays untouched
+        assertEquals(plain[10 * w + 10], smart[10 * w + 10])
+    }
+
+    @Test
+    fun smartLookRevivesPaleCoolSkin() {
+        val w = 200; val h = 200
+        val px = flat(w, h, rgb(0.45f, 0.48f, 0.52f))
+        val paleSkin = rgb(0.55f, 0.50f, 0.47f)
+        for (y in 50 until 150) for (x in 60 until 140) px[y * w + x] = paleSkin
+        val mask = SubjectMask(20, 20, FloatArray(20 * 20) { i ->
+            val mx = i % 20; val my = i / 20
+            if (mx in 6..13 && my in 5..14) 1f else 0f
+        })
+        val smartLook = Look(Presets.FRESH, grain = false, vignette = false, glow = false, smart = true)
+        val plainLook = smartLook.copy(smart = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, smartLook, mask)
+        assertTrue("skinFresh ${scene.skinFresh}", scene.skinFresh > 0.9f)
+
+        val smart = px.copyOf()
+        VintageEngine.process(smart, w, h, smartLook, seed = 1, parallel = false, scene = scene)
+        val plain = px.copyOf()
+        VintageEngine.process(plain, w, h, plainLook, seed = 1, parallel = false)
+        val fc = 100 * w + 100
+        val sr = (smart[fc] shr 16) and 0xff; val sb = smart[fc] and 0xff
+        val pr = (plain[fc] shr 16) and 0xff; val pb = plain[fc] and 0xff
+        assertTrue("warmer rosy vitality: smart(${sr - sb}) > plain(${pr - pb})", (sr - sb) > (pr - pb) + 4)
+        assertTrue("not clipped: sr=$sr", sr < 230)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)
