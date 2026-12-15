@@ -527,10 +527,10 @@ object SceneAnalyzer {
             subjGain = Math.pow(rawSubjGain.toDouble(), relight.toDouble()).toFloat()
             bgGain = Math.pow(rawBgGain.toDouble(), relight.toDouble()).toFloat()
             hotGain = Scene.RELIGHT_HOT * relight
-            fill = ((subjGain - 1.15f) * 0.065f).coerceIn(0f, 0.22f) * relight
+            fill = ((subjGain - 1.15f) * 0.08f).coerceIn(0f, 0.26f) * relight
             roll = ((subjGain - 1.15f) * 0.22f).coerceIn(0f, 0.85f) * relight
-            skyGuard = if (person == null && subjLin < 0.12f && bgLin > 0.18f && bgLin > subjLin * 2.0f) {
-                Scene.smoothstep(0.14f, 0.30f, bgLin) * relight
+            skyGuard = if (person == null && subjLin < 0.14f && bgLin > 0.14f && bgLin > subjLin * 1.8f) {
+                Scene.smoothstep(0.10f, 0.22f, bgLin) * relight
             } else 0f
         }
 

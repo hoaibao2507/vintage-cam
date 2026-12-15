@@ -16,8 +16,8 @@ import kotlin.math.roundToInt
  */
 internal object ShadowDenoise {
 
-    private const val SIGMA_C = 0.055f
-    private const val SIGMA_Y = 0.024f
+    private const val SIGMA_C = 0.065f
+    private const val SIGMA_Y = 0.028f
 
     private val WEIGHT_C = FloatArray(256) { d ->
         val x = d / 255f
@@ -36,6 +36,10 @@ internal object ShadowDenoise {
         val cbBuf = FloatArray(n)
         val crBuf = FloatArray(n)
         val inv = 1f / 255f
+        // Use odd outer tap radius 3 on full-res phone photos (>= 1800 px) to clean 2–4 px ISP/JPEG
+        // noise clumps cleanly without even-parity checkerboard bias; 2 on smaller previews.
+        val s2 = if (max(w, h) >= 1800) 3 else 2
+        val outerW = if (s2 == 3) 0.70f else 0.35f
 
         VintageEngine.forRows(h, parallel) { y0, y1 ->
             for (i in y0 * w until y1 * w) {
@@ -57,37 +61,39 @@ internal object ShadowDenoise {
                 val row = y * w
                 val ym1 = max(0, y - 1) * w
                 val yp1 = min(maxY, y + 1) * w
-                val ym2 = max(0, y - 2) * w
-                val yp2 = min(maxY, y + 2) * w
+                val ym2 = max(0, y - s2) * w
+                val yp2 = min(maxY, y + s2) * w
                 for (x in 0 until w) {
                     val idx = row + x
                     val yc8 = yBuf[idx].toInt() and 0xff
-                    // Bright areas (> ~0.44 luma) are not heavily lifted and stay completely untouched.
-                    if (yc8 >= 114) continue
+                    // Bright areas (> ~0.48 luma) are not heavily lifted and stay completely untouched.
+                    if (yc8 >= 124) continue
                     val yc = yc8 * inv
-                    val sw = (1f - Scene.smoothstep(0.14f, 0.44f, yc)) * strength
+                    val sw = (1f - Scene.smoothstep(0.16f, 0.48f, yc)) * strength
                     if (sw <= 0.01f) continue
 
                     val xm1 = max(0, x - 1)
                     val xp1 = min(maxX, x + 1)
-                    val xm2 = max(0, x - 2)
-                    val xp2 = min(maxX, x + 2)
+                    val xm2 = max(0, x - s2)
+                    val xp2 = min(maxX, x + s2)
 
-                    // 3×3 tight edge-preserving luma filter (only flat-surface shadow speckles)
+                    // Multi-scale edge-preserving luma filter: cleans both 1 px sensor speckles and
+                    // resolution-scaled phone noise clumps while preserving crisp edges.
                     var sumY = yc8.toFloat()
                     var wY = 1f
-                    fun addY(ni: Int) {
+                    fun addY(ni: Int, spatialW: Float = 1f) {
                         val yn = yBuf[ni].toInt() and 0xff
-                        val wy = WEIGHT_Y[abs(yn - yc8)]
+                        val wy = WEIGHT_Y[abs(yn - yc8)] * spatialW
                         sumY += yn * wy
                         wY += wy
                     }
                     addY(ym1 + xm1); addY(ym1 + x); addY(ym1 + xp1)
                     addY(row + xm1);                addY(row + xp1)
                     addY(yp1 + xm1); addY(yp1 + x); addY(yp1 + xp1)
+                    addY(ym2 + x, outerW); addY(yp2 + x, outerW); addY(row + xm2, outerW); addY(row + xp2, outerW)
 
-                    // 3×3 + cardinal stride-2 edge-preserving chroma filter (cleans both 1 px sensor
-                    // chroma speckles and 4:2:0 JPEG 2×2 chroma blocks without bleeding across edges)
+                    // Multi-scale edge-preserving chroma filter (cleans both 1 px sensor chroma
+                    // speckles and larger 4:2:0 JPEG chroma blocks without bleeding across edges).
                     var sumCb = cbBuf[idx]
                     var sumCr = crBuf[idx]
                     var wC = 1f
@@ -101,11 +107,11 @@ internal object ShadowDenoise {
                     addC(ym1 + xm1); addC(ym1 + x); addC(ym1 + xp1)
                     addC(row + xm1);                addC(row + xp1)
                     addC(yp1 + xm1); addC(yp1 + x); addC(yp1 + xp1)
-                    addC(ym2 + x, 0.5f); addC(yp2 + x, 0.5f); addC(row + xm2, 0.5f); addC(row + xp2, 0.5f)
+                    addC(ym2 + x, outerW); addC(yp2 + x, outerW); addC(row + xm2, outerW); addC(row + xp2, outerW)
 
-                    val fY = yc + ((sumY / wY) * inv - yc) * (sw * 0.55f)
-                    val fCb = cbBuf[idx] + (sumCb / wC - cbBuf[idx]) * (sw * 0.92f)
-                    val fCr = crBuf[idx] + (sumCr / wC - crBuf[idx]) * (sw * 0.92f)
+                    val fY = yc + ((sumY / wY) * inv - yc) * (sw * 0.65f)
+                    val fCb = cbBuf[idx] + (sumCb / wC - cbBuf[idx]) * (sw * 0.94f)
+                    val fCr = crBuf[idx] + (sumCr / wC - crBuf[idx]) * (sw * 0.94f)
                     val r = (fY + fCr).coerceIn(0f, 1f)
                     val b = (fY + fCb).coerceIn(0f, 1f)
                     val g = ((fY - 0.299f * r - 0.114f * b) / 0.587f).coerceIn(0f, 1f)
