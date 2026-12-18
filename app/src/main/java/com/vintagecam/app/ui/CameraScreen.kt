@@ -862,6 +862,7 @@ fun CameraScreen(
                     settings = s,
                     stamp = stamp,
                     subjects = cam.subjects,
+                    depths = cam.depths,
                     onSaved = { shot ->
                         photos = trimPreviews(listOf(Photo(++shotKeys[0], shot.uri, shot.thumbnail.asImageBitmap())) + photos)
                     },

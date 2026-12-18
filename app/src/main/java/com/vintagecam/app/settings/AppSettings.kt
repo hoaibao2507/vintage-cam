@@ -74,18 +74,23 @@ data class AppSettings(
     val bokeh: Boolean = false,
     /** Smart look ([Look.smart]): adapts each photo to the faces in it. */
     val smart: Boolean = true,
+    /** Preserves native image sharpness (disables grain, glow haze and lens blur/sharpening). */
+    val keepSharpness: Boolean = false,
 ) {
     fun intensityFor(id: String): Float = intensities[id] ?: 1f
 
-    fun look(preset: Preset) = Look(
-        preset = preset,
-        intensity = intensityFor(preset.id),
-        grain = grain,
-        vignette = vignette,
-        glow = glow,
-        softness = softness,
-        smart = smart,
-    )
+    fun look(preset: Preset): Look {
+        val base = Look(
+            preset = preset,
+            intensity = intensityFor(preset.id),
+            grain = grain,
+            vignette = vignette,
+            glow = glow,
+            softness = softness,
+            smart = smart,
+        )
+        return if (keepSharpness) base.keepOriginalSharpness() else base
+    }
 }
 
 /** SharedPreferences-backed settings exposed as a StateFlow. */
@@ -144,6 +149,7 @@ class SettingsStore(context: Context) {
             lowLight = prefs.getBoolean("lowLight", d.lowLight),
             bokeh = prefs.getBoolean("bokeh", d.bokeh),
             smart = prefs.getBoolean("smart", d.smart),
+            keepSharpness = prefs.getBoolean("keepSharpness", d.keepSharpness),
         )
     }
 
@@ -173,6 +179,7 @@ class SettingsStore(context: Context) {
             putBoolean("lowLight", s.lowLight)
             putBoolean("bokeh", s.bokeh)
             putBoolean("smart", s.smart)
+            putBoolean("keepSharpness", s.keepSharpness)
         }.apply()
     }
 

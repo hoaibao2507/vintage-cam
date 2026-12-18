@@ -142,6 +142,10 @@ class Scene(
     val skinLift: Float = 0f,
     /** Radiant, anti-sallow skin tone balancing, 0..1 (0 = off). */
     val skinFresh: Float = 0f,
+    /** Refined 3D inverse-depth map (`1` = closest, `0` = farthest), if available. */
+    val depth: DepthMap? = null,
+    /** Subject's median inverse depth (0..1) for 3D flash distance falloff. */
+    val subjectZ: Float = 0.5f,
 ) {
     /** Whether the colour step needs the per-pixel light, skin enhancement or shoulder at all. */
     val adaptsColour: Boolean get() = flash > 0f || relight > 0f || shoulder > 0f || skinLift > 0f || skinFresh > 0f
@@ -173,11 +177,11 @@ class Scene(
         /** Broad vertically-elongated flash falloff width so full standing subjects stay lit. */
         const val RELIGHT_REACH = 1.85f
 
-        /** Gentle central flash sheen at full relight strength. */
-        const val RELIGHT_HOT = 0.08f
+        /** Directional Xenon flash center falloff at the aim centre for [FLASH_PLUS]. */
+        const val RELIGHT_HOT = 0.12f
 
-        /** Target subject brightness in linear light (~0.72 sRGB) for natural fill-flash metering. */
-        const val TARGET_SUBJ_LIN = 0.52f
+        /** Natural flash-lit subject brightness in linear light (~0.69 sRGB) without chalky washout. */
+        const val TARGET_SUBJ_LIN = 0.45f
 
         private const val GAMMA = 2.2
         private const val INV_GAMMA = 1.0 / 2.2
@@ -241,12 +245,48 @@ class Scene(
         }
 
         /**
+         * 3D foreground depth gate (`0.05..1.0`) suppressing background ocean/sky inside
+         * concave segmentation pockets (armpits, hair gaps) before guided matting.
+         */
+        fun depthForegroundGate(depthZ: Float, subjZ: Float): Float {
+            if (depthZ < 0f) return 1f
+            val r = smoothstep(max(0f, subjZ - 0.28f), max(0.02f, subjZ - 0.06f), depthZ)
+            return 0.05f + 0.95f * r
+        }
+
+        /**
+         * 3D depth-aware relight weight combining [SubjectMask], radial [bell], and [depthZ]
+         * relative to [subjZ]. Falls back to [relightWeight] when [depthZ] < 0.
+         */
+        fun relightWeight3D(
+            bell: Float, lumaIn: Float, tight: Float, near: Float,
+            depthZ: Float, subjZ: Float, skyGuard: Float, skyBlend: Float = 0f,
+        ): Float {
+            if (depthZ < 0f) return relightWeight(bell, lumaIn, tight, near, skyGuard, skyBlend)
+            val depthReach = smoothstep(max(0f, subjZ - 0.30f), max(0.02f, subjZ - 0.05f), depthZ)
+            if (tight >= 0f) {
+                val skyRim = smoothstep(0.56f, 0.84f, lumaIn) * (1f - depthReach)
+                val fgMask = tight * (1f - 0.45f * skyRim)
+                // Only foreground-plane objects at the same depth catch subtle bounce light;
+                // prevents MiDaS 256×256 bleed from casting fuzzy glow onto distant sea/sky.
+                val nearPlane = smoothstep(max(0f, subjZ - 0.12f), max(0.02f, subjZ - 0.01f), depthZ)
+                val bounce = nearPlane * bell * 0.15f * (1f - smoothstep(0.32f, 0.55f, lumaIn))
+                val maskW = max(fgMask, bounce)
+                if (skyBlend <= 0f) return maskW
+                val skyArea = smoothstep(0.46f, 0.68f, lumaIn)
+                return max(maskW, bell * skyBlend * skyArea * (0.45f + 0.55f * depthReach))
+            }
+            val gate = 1f - skyGuard * smoothstep(0.62f, 0.86f, lumaIn)
+            return bell * depthReach * gate
+        }
+
+        /**
          * Linear-light multiplier for [FLASH_PLUS] with subject weight [w] and radial [bell].
          * Background stays free of circular spotlight rings; exposure blends in stop (log) space.
          */
         fun relightGain(bell: Float, w: Float, subjGain: Float, bgGain: Float, hotGain: Float): Float {
             val bg = bgGain
-            val fg = subjGain * (1f + hotGain * bell)
+            val fg = subjGain * (0.95f + (0.05f + hotGain) * bell)
             return when {
                 w <= 0.001f -> bg
                 w >= 0.999f -> fg
@@ -255,21 +295,28 @@ class Scene(
         }
 
         /**
-         * Applies scalar linear-space flash relighting with gentle shadow-toe fill (lifts deep
-         * shadowed hands/lower arms cleanly) and highlight rolloff [roll], writing sRGB into [out].
+         * Applies scalar linear-space flash relighting with optional 3D Xenon specular [spec],
+         * gentle deep-shadow toe fill, and highlight rolloff [roll], writing sRGB into [out].
          */
         fun relightPixel(
             lr0: Float, lg0: Float, lb0: Float,
             gain: Float, veil: Float, tight: Float, roll: Float,
             out: FloatArray,
+            spec: Float = 0f,
+            lumaIn: Float = 0.25f,
         ) {
             val vSub = veil * tight
             val lr = max(lr0 - vSub, 0f)
             val lg = max(lg0 - vSub, 0f)
             val lb = max(lb0 - vSub, 0f)
             val lMax = max(lr, max(lg, lb))
-            val shadowToeBoost = 1f + 0.50f * tight * (1f - smoothstep(0.015f, 0.085f, lMax))
-            val effInGain = gain * shadowToeBoost
+            val shadowToeBoost = 1f + 0.48f * tight * (1f - smoothstep(0.012f, 0.072f, lMax))
+            val rawEffGain = gain * shadowToeBoost
+            val hlTaper = smoothstep(0.44f, 0.76f, lumaIn) * tight
+            val effInGain = if (rawEffGain > 1.35f && hlTaper > 0f) {
+                val capped = 1.35f + (rawEffGain - 1.35f) * 0.24f
+                rawEffGain + (capped - rawEffGain) * hlTaper
+            } else rawEffGain
             val rAt = roll * tight
             val effGain = if (rAt > 0f && lMax > 1e-5f) {
                 val topIn = lMax * effInGain
@@ -285,18 +332,32 @@ class Scene(
          * with radius [r]. [near] is how much the point belongs to the subject (0..1, from
          * [SubjectMask.near]), or a negative value for the centred stand-in, which follows the same
          * wide bell as the hot spot: lit in the middle, falling off smoothly, with no edge.
-         * GlViewfinder.FRAGMENT_SHADER `lightAt` computes the same.
+         * When [tight] >= 0 and [lumaIn] is a bright outdoor sky, suppresses [near]'s silhouette
+         * spillover and attenuates highlight boost/background drop so hats and arms stay halo-free.
+         * GlViewfinder.FRAGMENT_SHADER `lightAt` computes the unmasked path the same way.
          */
-        fun light(px: Float, py: Float, sx: Float, sy: Float, r: Float, flash: Float, near: Float): Float {
+        fun light(
+            px: Float, py: Float, sx: Float, sy: Float, r: Float, flash: Float, near: Float,
+            tight: Float = -1f, lumaIn: Float = 0f,
+        ): Float {
             val dx = px - sx
             val dy = py - sy
             val d = sqrt(dx * dx + dy * dy) / (r * REACH)
             val bell = exp(-0.5f * d * d)
-            val n = if (near < 0f) bell else near
-            val bg = 1f - FLASH_DROP * flash
-            val subject = 1f + FLASH_LIFT * flash
-            val hot = 1f + FLASH_HOT * flash * bell
-            return (bg + (subject - bg) * n) * hot
+            val n = when {
+                near < 0f -> bell
+                tight >= 0f && near > tight -> {
+                    val spillGate = 1f - smoothstep(0.35f, 0.56f, lumaIn)
+                    tight + (near - tight) * spillGate
+                }
+                else -> near
+            }
+            val skyArea = smoothstep(0.45f, 0.72f, lumaIn)
+            val hlFade = 1f - smoothstep(0.48f, 0.74f, lumaIn)
+            val bg = 1f - FLASH_DROP * flash * (1f - 0.82f * skyArea)
+            val subject = 1f + FLASH_LIFT * flash * hlFade
+            val hot = 1f + FLASH_HOT * flash * bell * hlFade
+            return (bg + (subject - bg) * (n * (1f - 0.65f * skyArea))) * hot
         }
 
         /**
@@ -327,9 +388,11 @@ class Scene(
             if (skinLift > 0f && personW > 0.001f) {
                 val l = 0.299f * r + 0.587f * g + 0.114f * b
                 val sw0 = skin(r, g, b)
-                val hlProtect = 1f - smoothstep(0.55f, 0.85f, l)
+                // Lift shadowed skin cleanly without blowing out bright sky caught inside mask padding.
+                val hlProtect = (1f - smoothstep(0.44f, 0.70f, l)) *
+                    (1f - (1f - sw0) * smoothstep(0.36f, 0.54f, l))
                 val darkToe = smoothstep(0.03f, 0.14f, l)
-                val k = 1f + skinLift * personW * (0.45f + 0.55f * sw0) * hlProtect * darkToe
+                val k = 1f + skinLift * personW * (0.82f + 0.18f * sw0) * hlProtect * darkToe
                 r *= k; g *= k; b *= k
             }
             if (skinFresh > 0f) {
@@ -359,12 +422,12 @@ class Scene(
          */
         fun skin(r: Float, g: Float, b: Float): Float {
             val d = r - b
-            if (d <= 0.02f || g > r) return 0f
+            if (d <= 1e-4f || g > r) return 0f
             // 0 = pure red, 1 = yellow (with red the strongest channel)
             val hue = (g - b) / d
             val sat = d / r
-            return band(hue, 0.10f, 0.22f, 0.70f, 0.85f) * band(sat, 0.07f, 0.16f, 0.62f, 0.78f) *
-                smoothstep(0.08f, 0.22f, r)
+            return band(hue, 0.04f, 0.22f, 0.70f, 0.85f) * band(sat, 0.07f, 0.16f, 0.62f, 0.78f) *
+                smoothstep(0.01f, 0.025f, d) * smoothstep(0.08f, 0.22f, r)
         }
 
         private fun band(x: Float, a: Float, b: Float, c: Float, d: Float): Float =
@@ -419,6 +482,7 @@ object SceneAnalyzer {
         flashFired: Boolean = false,
         aimX: Float? = null,
         aimY: Float? = null,
+        depth: DepthMap? = null,
     ): Scene {
         val relight = if (flashFired) 0f else look.relightAmount
         val flash = if (flashFired || relight > 0f) 0f else look.flashAmount
@@ -461,13 +525,15 @@ object SceneAnalyzer {
         var roll = 0f
         var skyGuard = 0f
         var skyBlend = 0f
+        var subjectZ = 0.5f
 
         if (relight > 0f) {
             val meterHist = IntArray(METER_BINS)
             val skinMeterHist = IntArray(METER_BINS)
             val subjLumaHist = IntArray(METER_BINS)
             val bgHist = IntArray(METER_BINS)
-            var nMeter = 0; var nSkinMeter = 0; var nSubj = 0; var nBg = 0
+            val subjZHist = if (depth != null) IntArray(METER_BINS) else null
+            var nMeter = 0; var nSkinMeter = 0; var nSubj = 0; var nBg = 0; var nSubjZ = 0
             var y = step / 2
             while (y < h) {
                 val v = (y + 0.5f) / h
@@ -488,7 +554,12 @@ object SceneAnalyzer {
                     val inSubj = if (m != null) m > 0.55f else dist < 0.9f
                     val inMeter = if (m != null) m > 0.55f && dist < 0.9f else dist < 0.75f
                     val inBg = if (m != null) m < 0.15f else dist > 1.35f
-                    if (inSubj) { subjLumaHist[bin256(luma)]++; nSubj++ }
+                    if (inSubj) {
+                        subjLumaHist[bin256(luma)]++; nSubj++
+                        if (subjZHist != null && depth != null) {
+                            subjZHist[bin256(depth.sample(u, v))]++; nSubjZ++
+                        }
+                    }
                     if (inMeter) { meterHist[bin256(mx)]++; nMeter++ }
                     // Catch shadowed/cool-lit skin too (e.g. faces under hats where g ≈ b).
                     val dSkin = r - b
@@ -507,29 +578,32 @@ object SceneAnalyzer {
             val skinSrgb = if (nSkinMeter >= max(10, nSubj / 30)) percentile256(skinMeterHist, nSkinMeter, 0.42f) else -1f
             val subjSrgb = if (skinSrgb >= 0f) skinSrgb else zoneSrgb
             val subjLin = Scene.toLinear(subjSrgb)
-            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.22f, 14.0f)
+            val rawSubjGain = (Scene.TARGET_SUBJ_LIN / max(subjLin, 0.015f)).coerceIn(1.16f, 9.0f)
 
             val bgSrgb = if (nBg > 0) percentile256(bgHist, nBg, 0.65f) else 0.35f
             val bgLin = Scene.toLinear(bgSrgb)
-            // Natural fill-flash balance: dim indoor/night rooms stay moody dark, outdoor daylight
-            // skies stay rich without harsh cutouts, and overexposed white skies still tone down.
+            // Natural Xenon flash balance: dim rooms drop dark and outdoor skies ease gently
+            // so the flash-lit subject blends harmoniously with ambient light.
             val targetBgLin = (0.004f + 0.34f * bgLin).coerceAtMost(0.26f)
-            val baseBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.26f, 0.48f)
+            val baseBgGain = (targetBgLin / max(bgLin, 0.005f)).coerceIn(0.24f, 0.44f)
             val outdoor = Scene.smoothstep(0.08f, 0.24f, bgLin) *
-                (1f - 0.80f * Scene.smoothstep(0.45f, 0.72f, bgLin))
-            val rawBgGain = baseBgGain + (0.64f - baseBgGain) * outdoor
+                (1f - 0.65f * Scene.smoothstep(0.45f, 0.72f, bgLin))
+            val rawBgGain = baseBgGain + (0.60f - baseBgGain) * outdoor
 
             subjGain = Math.pow(rawSubjGain.toDouble(), relight.toDouble()).toFloat()
             bgGain = Math.pow(rawBgGain.toDouble(), relight.toDouble()).toFloat()
             hotGain = Scene.RELIGHT_HOT * relight
             veil = 0f
-            roll = ((subjGain - 1.4f) * 0.08f).coerceIn(0f, 0.42f) * relight
+            roll = ((subjGain - 1.5f) * 0.05f).coerceIn(0f, 0.26f) * relight
             skyGuard = if (person == null && subjLin < 0.14f && bgLin > subjLin * 2.0f) {
                 Scene.smoothstep(0.20f, 0.45f, bgLin) * relight
             } else 0f
             skyBlend = if (person != null) {
-                Scene.smoothstep(0.10f, 0.28f, bgLin) * (1f - Scene.smoothstep(0.55f, 0.80f, bgLin)) * relight
+                Scene.smoothstep(0.10f, 0.28f, bgLin) * (1f - Scene.smoothstep(0.55f, 0.80f, bgLin)) * 0.45f * relight
             } else 0f
+            if (subjZHist != null && nSubjZ > 0) {
+                subjectZ = percentile256(subjZHist, nSubjZ, 0.55f)
+            }
         }
 
         // Auto face illumination and anti-sallow skin radiance when smart look is active.
@@ -615,18 +689,28 @@ object SceneAnalyzer {
                 var rr: Float; var gg: Float; var bb: Float
                 if (relight > 0f) {
                     val lumaIn = 0.299f * r + 0.587f * g + 0.114f * b
-                    val wRelight = Scene.relightWeight(
-                        bell, lumaIn, person?.tight(u, v) ?: -1f, person?.near(u, v) ?: -1f, skyGuard, skyBlend,
+                    val dz = depth?.sample(u, v) ?: -1f
+                    val wRelight = Scene.relightWeight3D(
+                        bell, lumaIn, person?.tight(u, v) ?: -1f, person?.near(u, v) ?: -1f,
+                        dz, subjectZ, skyGuard, skyBlend,
                     )
-                    val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
+                    var gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
+                    if (dz >= 0f && wRelight > 0.01f) {
+                        val zRel = (dz - subjectZ).coerceIn(-0.22f, 0.22f)
+                        gain *= 1f + 0.32f * zRel * wRelight
+                    }
                     Scene.relightPixel(
                         Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                        gain, veil, wRelight, roll, tmpRgb,
+                        gain, veil, wRelight, roll, tmpRgb, lumaIn = lumaIn,
                     )
                     rr = tmpRgb[0]; gg = tmpRgb[1]; bb = tmpRgb[2]
                 } else {
                     val lit = if (flash > 0f) {
-                        Scene.light(pxx, py, scx, scy, sr, flash, person?.near(u, v) ?: -1f)
+                        val lumaIn = 0.299f * r + 0.587f * g + 0.114f * b
+                        Scene.light(
+                            pxx, py, scx, scy, sr, flash,
+                            person?.near(u, v) ?: -1f, person?.tight(u, v) ?: -1f, lumaIn,
+                        )
                     } else 1f
                     rr = r * lit; gg = g * lit; bb = b * lit
                 }
@@ -653,7 +737,7 @@ object SceneAnalyzer {
         val topSkin = if (nSkin > 0 && nSkin >= nAll / 200) percentile(skin, nSkin, TOP_SKIN) else 0f
         val topSubj = if (subjHi != null && nSubjHi > 0) percentile(subjHi, nSubjHi, TOP_RELIGHT_SUBJECT) else 0f
         val top = max(topSkin, topSubj)
-        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, roll, skyGuard, skyBlend, skinLift, skinFresh)
+        return fit(look, top, flash, sx, sy, sr, person, relight, subjGain, bgGain, hotGain, veil, roll, skyGuard, skyBlend, skinLift, skinFresh, depth, subjectZ)
     }
 
     /**
@@ -666,6 +750,7 @@ object SceneAnalyzer {
             look, top, scene.flash, scene.subjectX, scene.subjectY, scene.subjectR, scene.mask,
             scene.relight, scene.relightSubj, scene.relightBg, scene.relightHot, scene.relightVeil,
             scene.relightRoll, scene.relightSkyGuard, scene.relightSkyBlend, scene.skinLift, scene.skinFresh,
+            scene.depth, scene.subjectZ,
         )
 
     /** Eases [fresh] from [prev] over viewfinder frames so brightness and shoulder don't pump. */
@@ -683,6 +768,7 @@ object SceneAnalyzer {
         return fit(
             look, top, fresh.flash, fresh.subjectX, fresh.subjectY, fresh.subjectR, fresh.mask,
             fresh.relight, subj, bg, fresh.relightHot, veil, roll, skyG, skyB, lift, sf,
+            fresh.depth, fresh.subjectZ,
         )
     }
 
@@ -690,6 +776,7 @@ object SceneAnalyzer {
         look: Look, top: Float, flash: Float, sx: Float, sy: Float, sr: Float, mask: SubjectMask?,
         relight: Float = 0f, relightSubj: Float = 1f, relightBg: Float = 1f, relightHot: Float = 0f, relightVeil: Float = 0f,
         relightRoll: Float = 0f, relightSkyGuard: Float = 0f, relightSkyBlend: Float = 0f, skinLift: Float = 0f, skinFresh: Float = 0f,
+        depth: DepthMap? = null, subjectZ: Float = 0.5f,
     ): Scene {
         // where this look clips; without the look (intensity 0) nothing clips below white
         val clip = 1f + (look.preset.clipLevel - 1f) * look.intensity
@@ -708,6 +795,7 @@ object SceneAnalyzer {
             relight = relight, relightSubj = relightSubj, relightBg = relightBg, relightHot = relightHot,
             relightVeil = relightVeil, relightRoll = relightRoll, relightSkyGuard = relightSkyGuard,
             relightSkyBlend = relightSkyBlend, skinLift = skinLift, skinFresh = skinFresh,
+            depth = depth, subjectZ = subjectZ,
         )
     }
 

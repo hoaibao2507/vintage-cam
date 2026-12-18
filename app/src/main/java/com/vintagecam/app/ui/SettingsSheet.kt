@@ -168,11 +168,12 @@ fun SettingsSheet(
                 GlassCard {
                     Label("Hiệu ứng trên ảnh")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassChip("Giữ nét gốc", active = s.keepSharpness) { store.update { it.copy(keepSharpness = !it.keepSharpness) } }
                         GlassChip("Hạt noise", active = s.grain) { store.update { it.copy(grain = !it.grain) } }
                         GlassChip("Vignette", active = s.vignette) { store.update { it.copy(vignette = !it.vignette) } }
                         GlassChip("Glow", active = s.glow) { store.update { it.copy(glow = !it.glow) } }
                     }
-                    Hint("Hạt: nhiễu cảm biến CCD · Vignette: tối bốn góc · Glow: vùng sáng loang nhẹ.")
+                    Hint("Giữ nét gốc: chỉ chỉnh màu/ánh sáng, giữ nguyên độ nét gốc · Vignette: tối bốn góc · Glow: vùng sáng loang nhẹ.")
                     Gap()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassChip("Lưới bố cục", active = s.grid) { store.update { it.copy(grid = !it.grid) } }

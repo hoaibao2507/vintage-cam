@@ -55,9 +55,19 @@ object VintageEngine {
             val radius = max(1, look.microRadius(longSide).roundToInt())
             Softness.apply(px, w, h, microK, radius, parallel, work = big?.value)
         }
-        val denoise = if (scene.relight > 0f) ShadowDenoise.prepare(px, w, h, scene, parallel, big?.value) else null
+        val denoise = if (scene.relight > 0f || scene.skinLift > 0.15f) {
+            ShadowDenoise.prepare(px, w, h, scene, parallel, big?.value)
+        } else null
+        val guidedTight = if (scene.mask != null && (scene.relight > 0f || scene.flash > 0f)) {
+            val dMap = if (scene.relight > 0f) scene.depth else null
+            GuidedFilter.refineToBytes(px, w, h, parallel) { u, v ->
+                val base = scene.mask.sample(u, v)
+                if (dMap != null) base * Scene.depthForegroundGate(dMap.sampleMaxNear(u, v), scene.subjectZ)
+                else base
+            }
+        } else null
         forRows(h, parallel) { y0, y1 ->
-            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise) else colorPass(px, w, y0, y1, look)
+            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise, guidedTight) else colorPass(px, w, y0, y1, look)
         }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
@@ -120,7 +130,8 @@ object VintageEngine {
      * scale the colour as a whole (all channels by one factor), so hues stay put.
      */
     private fun adaptiveColorPass(
-        px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene, denoise: ShadowDenoise?,
+        px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene,
+        denoise: ShadowDenoise?, guidedTight: ByteArray?,
     ) {
         if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
             shoulderColorPass(px, w, y0, y1, look, s)
@@ -163,47 +174,66 @@ object VintageEngine {
                 var gi: Float
                 var bi: Float
                 var bell = -1f
-                if (relight > 0f) {
-                    bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
-                    val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
-                    val wRelight = Scene.relightWeight(
-                        bell, lumaIn, mask?.tight(u, v) ?: -1f, mask?.near(u, v) ?: -1f, skyGuard, skyBlend,
-                    )
-                    val gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
-                    if (denoise != null && gain > 1.05f) {
-                        denoise.sample(x, y, gain, tmp)
-                        Scene.relightPixel(
-                            Scene.toLinear(tmp[0]), Scene.toLinear(tmp[1]), Scene.toLinear(tmp[2]),
-                            gain, veil, wRelight, roll, tmp,
-                        )
-                    } else {
-                        Scene.relightPixel(
-                            Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                            gain, veil, wRelight, roll, tmp,
-                        )
-                    }
-                    ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
-                } else if (flash > 0f) {
-                    ri = r8 * INV255
-                    gi = g8 * INV255
-                    bi = b8 * INV255
-                    val near = mask?.near(u, v) ?: -1f
-                    val k = Scene.light(pxx, py, sx, sy, s.subjectR, flash, near)
-                    ri *= k; gi *= k; bi *= k
-                } else {
-                    ri = r8 * INV255
-                    gi = g8 * INV255
-                    bi = b8 * INV255
-                }
-                if (skinLift > 0f || skinFresh > 0f) {
-                    val pw = mask?.tight(u, v) ?: if (skinLift > 0f) {
+                val tightAt = if (guidedTight != null) (guidedTight[i].toInt() and 0xff) * INV255
+                else mask?.tight(u, v) ?: -1f
+                val personW = if (skinLift > 0f || skinFresh > 0f) {
+                    if (tightAt >= 0f) tightAt else if (skinLift > 0f) {
                         if (bell < 0f) {
                             val dx = pxx - sx; val dy = py - sy
                             val d = kotlin.math.sqrt(dx * dx + dy * dy) / (s.subjectR * Scene.REACH)
                             kotlin.math.exp(-0.5f * d * d)
                         } else bell
                     } else 1f
-                    Scene.enhanceSkin(ri, gi, bi, pw, skinLift, skinFresh, tmp)
+                } else 0f
+                if (relight > 0f) {
+                    bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
+                    val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
+                    val dz = s.depth?.sample(u, v) ?: -1f
+                    val wRelight = Scene.relightWeight3D(
+                        bell, lumaIn, tightAt, mask?.near(u, v) ?: -1f,
+                        dz, s.subjectZ, skyGuard, skyBlend,
+                    )
+                    var gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
+                    if (dz >= 0f && wRelight > 0.01f) {
+                        val zRel = (dz - s.subjectZ).coerceIn(-0.22f, 0.22f)
+                        gain *= 1f + 0.32f * zRel * wRelight
+                    }
+                    if (denoise != null && gain > 1.05f) {
+                        denoise.sample(x, y, gain, tmp)
+                        Scene.relightPixel(
+                            Scene.toLinear(tmp[0]), Scene.toLinear(tmp[1]), Scene.toLinear(tmp[2]),
+                            gain, veil, wRelight, roll, tmp, lumaIn = lumaIn,
+                        )
+                    } else {
+                        Scene.relightPixel(
+                            Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
+                            gain, veil, wRelight, roll, tmp, lumaIn = lumaIn,
+                        )
+                    }
+                    ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
+                } else if (flash > 0f) {
+                    val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
+                    val near = mask?.near(u, v) ?: -1f
+                    val k = Scene.light(pxx, py, sx, sy, s.subjectR, flash, near, tightAt, lumaIn)
+                    val estGain = max(1f, k) * (1f + skinLift * personW)
+                    if (denoise != null && estGain > 1.05f) {
+                        denoise.sample(x, y, estGain, tmp)
+                        ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
+                    } else {
+                        ri = r8 * INV255; gi = g8 * INV255; bi = b8 * INV255
+                    }
+                    ri *= k; gi *= k; bi *= k
+                } else {
+                    val estGain = 1f + skinLift * personW
+                    if (denoise != null && estGain > 1.05f) {
+                        denoise.sample(x, y, estGain, tmp)
+                        ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
+                    } else {
+                        ri = r8 * INV255; gi = g8 * INV255; bi = b8 * INV255
+                    }
+                }
+                if (skinLift > 0f || skinFresh > 0f) {
+                    Scene.enhanceSkin(ri, gi, bi, personW, skinLift, skinFresh, tmp)
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
                 }
                 val top = max(ri, max(gi, bi))
@@ -567,7 +597,15 @@ object VintageEngine {
                     val oBlue = o and 0xff
                     if (guard > 0f && k > 0f) {
                         var s = Scene.skin(oRed * INV255, oGreen * INV255, oBlue * INV255)
-                        if (s > 0f && mask != null) s *= mask.sample((x + 0.5f) / w, v)
+                        if (mask != null) {
+                            val m = mask.sample((x + 0.5f) / w, v)
+                            s *= m
+                            // Spare dark shadowed subject areas (e.g. backlit faces) from sharpening
+                            // JPEG compression blocks before ShadowDenoise lifts them.
+                            val luma = (0.299f * oRed + 0.587f * oGreen + 0.114f * oBlue) * INV255
+                            val darkPerson = m * (1f - Scene.smoothstep(0.24f, 0.42f, luma))
+                            s = max(s, darkPerson * 0.85f)
+                        }
                         k *= 1f - guard * s
                     }
                     val j = x * 3

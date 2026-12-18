@@ -78,6 +78,21 @@ data class Look(
         if (grain) preset.chromaNoise * cellScale(chromaCell(longSide)) * intensity else 0f
 
     /**
+     * Keeps the input photo's native sharpness and cleanliness while keeping its colour grade,
+     * intensity, smart face/skin handling, vignette and flash: removes grain, bloom haze, lens
+     * softness/sharpening, micro-contrast smoothing, corner blur and chromatic aberration.
+     */
+    fun keepOriginalSharpness(): Look {
+        val clean = preset.sharpCopy
+        return copy(
+            preset = clean,
+            grain = false,
+            glow = false,
+            softness = NEUTRAL_SOFTNESS - clean.softness + DEFAULT_SOFTNESS,
+        )
+    }
+
+    /**
      * The same picture without the look, for a before/after comparison: no colour (intensity 0),
      * no grain, vignette, glow, lens effects or scene step, and softness set to the neutral point
      * where the unsharp mask does nothing.

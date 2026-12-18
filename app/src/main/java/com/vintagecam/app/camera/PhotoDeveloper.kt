@@ -12,6 +12,7 @@ import android.util.Log
 import androidx.exifinterface.media.ExifInterface
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.filter.DateStamp
+import com.vintagecam.filter.DepthMap
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Scene
 import com.vintagecam.filter.SceneAnalyzer
@@ -104,9 +105,12 @@ object PhotoDeveloper {
         cachedMask: SubjectMask? = null,
         aimX: Float? = null,
         aimY: Float? = null,
+        depths: DepthFinder? = null,
+        cachedDepth: DepthMap? = null,
     ): Scene {
         if (!look.smart && (flashFired || (look.flashAmount <= 0f && look.relightAmount <= 0f))) return Scene.NONE
         val mask = cachedMask ?: subjects?.find(bitmap)
+        val depth = cachedDepth ?: if (!flashFired && look.relightAmount > 0f) depths?.find(bitmap) else null
         // the statistics are sampled sparsely anyway: a small copy is plenty
         val s = min(1f, SCENE_SIDE.toFloat() / max(bitmap.width, bitmap.height))
         val small = if (s < 1f) {
@@ -120,7 +124,7 @@ object PhotoDeveloper {
         small.getPixels(px, 0, w, 0, 0, w, h)
         if (small !== bitmap) small.recycle()
         tone?.let { ToneMatch.apply(px, it) }
-        return SceneAnalyzer.analyze(px, w, h, look, mask, flashFired, aimX, aimY)
+        return SceneAnalyzer.analyze(px, w, h, look, mask, flashFired, aimX, aimY, depth)
     }
 
     /**
@@ -208,6 +212,8 @@ object PhotoDeveloper {
         cachedMask: SubjectMask? = null,
         aimX: Float? = null,
         aimY: Float? = null,
+        depths: DepthFinder? = null,
+        cachedDepth: DepthMap? = null,
     ): VintageCamera.Shot {
         val argb = decodeImport(context, uri, longSide)
         // The original's real time: stamped on the picture (unless the user picked a custom date)
@@ -217,7 +223,7 @@ object PhotoDeveloper {
         val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
         val scene = sceneOf(
             argb, look, null, subjects, flashFired = fired,
-            cachedMask = cachedMask, aimX = aimX, aimY = aimY,
+            cachedMask = cachedMask, aimX = aimX, aimY = aimY, depths = depths, cachedDepth = cachedDepth,
         )
         return develop(
             context, argb, look, importStamp(stamp, original), jpegQuality, folder,
@@ -239,12 +245,14 @@ object PhotoDeveloper {
         cachedMask: SubjectMask? = null,
         aimX: Float? = null,
         aimY: Float? = null,
+        depths: DepthFinder? = null,
+        cachedDepth: DepthMap? = null,
     ): Bitmap {
         val copy = base.copy(Bitmap.Config.ARGB_8888, true)
         val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
         val scene = sceneOf(
             copy, look, null, subjects, flashFired = fired,
-            cachedMask = cachedMask, aimX = aimX, aimY = aimY,
+            cachedMask = cachedMask, aimX = aimX, aimY = aimY, depths = depths, cachedDepth = cachedDepth,
         )
         return render(copy, look, importStamp(stamp, exifDateTime(context, uri)), scene = scene)
     }

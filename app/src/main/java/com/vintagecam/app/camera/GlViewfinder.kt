@@ -1134,17 +1134,17 @@ vec2 valueNoise2(vec2 q, float seed) {
 // How much a colour looks like skin, 0..1 (Scene.skin).
 float skinW(vec3 c) {
     float d = c.r - c.b;
-    if (d <= 0.02 || c.g > c.r) return 0.0;
+    if (d <= 0.0001 || c.g > c.r) return 0.0;
     float hue = (c.g - c.b) / d;
     float sat = d / c.r;
-    return smoothstep(0.10, 0.22, hue) * (1.0 - smoothstep(0.70, 0.85, hue))
+    return smoothstep(0.04, 0.22, hue) * (1.0 - smoothstep(0.70, 0.85, hue))
          * smoothstep(0.07, 0.16, sat) * (1.0 - smoothstep(0.62, 0.78, sat))
-         * smoothstep(0.08, 0.22, c.r);
+         * smoothstep(0.01, 0.025, d) * smoothstep(0.08, 0.22, c.r);
 }
 
 // The flash's light map at uv (Scene.light) around the centred stand-in subject: the viewfinder
 // has no person mask. uFlash = (lift, drop, hot spot), already scaled by the flash strength.
-float lightAt(vec2 uv) {
+float lightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
     vec2 s = uSubject.xy * uViewSize / ls;
@@ -1152,8 +1152,11 @@ float lightAt(vec2 uv) {
     // no plateau, so no visible edge
     float d = length(p - s) / (uSubject.z * 1.5);
     float bell = exp(-0.5 * d * d);
-    float bg = 1.0 - uFlash.y;
-    return mix(bg, 1.0 + uFlash.x, bell) * (1.0 + uFlash.z * bell);
+    float l = luma(c);
+    float skyArea = smoothstep(0.45, 0.72, l);
+    float hlFade = 1.0 - smoothstep(0.48, 0.74, l);
+    float bg = 1.0 - uFlash.y * (1.0 - 0.82 * skyArea);
+    return mix(bg, 1.0 + uFlash.x * hlFade, bell * (1.0 - 0.65 * skyArea)) * (1.0 + uFlash.z * bell * hlFade);
 }
 
 // Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
@@ -1168,12 +1171,17 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float bell = exp(-0.5 * d * d);
     float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, luma(c)));
     float bg = uRelight.z;
-    float fg = uRelight.y * (1.0 + uRelight.w * bell);
+    float fg = uRelight.y * (0.95 + (0.05 + uRelight.w) * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
     vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
     float lMax = max(lin.r, max(lin.g, lin.b));
-    float shadowToeBoost = 1.0 + 0.50 * w * (1.0 - smoothstep(0.015, 0.085, lMax));
-    float effInGain = gain * shadowToeBoost;
+    float lumIn = luma(c);
+    float shadowToeBoost = 1.0 + 0.48 * w * (1.0 - smoothstep(0.012, 0.072, lMax));
+    float rawEffGain = gain * shadowToeBoost;
+    float hlTaper = smoothstep(0.44, 0.76, lumIn) * w;
+    float effInGain = (rawEffGain > 1.35 && hlTaper > 0.0)
+        ? mix(rawEffGain, 1.35 + (rawEffGain - 1.35) * 0.24, hlTaper)
+        : rawEffGain;
     float rAt = uRelightExtra.y * w;
     float effGain = (rAt > 0.0 && lMax > 1e-5) ? (lMax * effInGain / (1.0 + rAt * lMax * effInGain)) / lMax : effInGain;
     return pow(max(lin * effGain, vec3(1e-5)), vec3(1.0 / 2.2));
@@ -1186,9 +1194,10 @@ vec3 enhanceSkin(vec3 c, float personW) {
     if (lift > 0.0 && personW > 0.001) {
         float l = luma(c);
         float sw0 = skinW(c);
-        float hlProtect = 1.0 - smoothstep(0.55, 0.85, l);
+        float hlProtect = (1.0 - smoothstep(0.44, 0.70, l))
+                        * (1.0 - (1.0 - sw0) * smoothstep(0.36, 0.54, l));
         float darkToe = smoothstep(0.03, 0.14, l);
-        float k = 1.0 + lift * personW * (0.45 + 0.55 * sw0) * hlProtect * darkToe;
+        float k = 1.0 + lift * personW * (0.82 + 0.18 * sw0) * hlProtect * darkToe;
         c *= k;
     }
     if (fresh > 0.0) {
@@ -1210,7 +1219,7 @@ vec3 enhanceSkin(vec3 c, float personW) {
 // The scene step in front of the LUT (VintageEngine.adaptiveColorPass): the flash light,
 // adaptive skin enhancement, then the highlight shoulder on the brightest channel.
 vec3 adapt(vec3 c, vec2 uv) {
-    vec3 outC = uRelight.x > 0.0 ? relightAt(c, uv) : (uFlash.y > 0.0 ? c * lightAt(uv) : c);
+    vec3 outC = uRelight.x > 0.0 ? relightAt(c, uv) : (uFlash.y > 0.0 ? c * lightAt(c, uv) : c);
     if (uSkinEnhance.x > 0.0 || uSkinEnhance.y > 0.0) {
         float pw = 1.0;
         if (uSkinEnhance.x > 0.0) {

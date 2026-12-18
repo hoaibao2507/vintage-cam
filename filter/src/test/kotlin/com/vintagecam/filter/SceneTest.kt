@@ -462,6 +462,120 @@ class SceneTest {
         }
     }
 
+    @Test
+    fun flashBacklitSkyHasNoHalo() {
+        val w = 300; val h = 240
+        // Bright backlit sky around a shadowed subject
+        val px = flat(w, h, rgb(0.75f, 0.80f, 0.88f))
+        val shadowSkin = rgb(0.23f, 0.17f, 0.13f)
+        for (y in 48 until 220) for (x in 105 until 195) px[y * w + x] = shadowSkin
+        val mask = SubjectMask(60, 48, FloatArray(60 * 48) { i ->
+            val mx = i % 60; val my = i / 60
+            if (mx in 21..38 && my in 10..43) 1f else 0f
+        })
+        val look = Look(Presets.FLASH, grain = false, vignette = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(p: IntArray, x: Int, y: Int) = (p[y * w + x] shr 8) and 0xff
+        val litFace = g(out, 150, 100)
+        val nearSky = g(out, 90, 100)
+        val farSky = g(out, 15, 20)
+        assertTrue("face lifted: $litFace", litFace > g(px, 150, 100) + 30)
+        assertTrue("no halo on bright sky: nearSky=$nearSky farSky=$farSky", nearSky <= farSky + 12)
+    }
+
+    @Test
+    fun skinLiftDenoisesShadowedJpegBlocksOnIxusAndFlash() {
+        val w = 160; val h = 160
+        // Shadowed skin with alternating 8x8 JPEG-like chroma/luma block quantization around d ≈ 0.02
+        val px = IntArray(w * h) { i ->
+            val x = i % w; val y = i / w
+            val block = ((x / 8) + (y / 8)) and 1
+            if (block == 0) rgb(0.22f, 0.19f, 0.17f) else rgb(0.21f, 0.20f, 0.19f)
+        }
+        val mask = SubjectMask(32, 32, FloatArray(32 * 32) { 1f })
+        for (preset in listOf(Presets.IXUS, Presets.FLASH)) {
+            val look = Look(preset, grain = false, vignette = false, glow = false)
+            val scene = SceneAnalyzer.analyze(px, w, h, look, mask)
+            assertTrue("${preset.name} activates skinLift", scene.skinLift > 0.5f)
+            assertTrue("${preset.name} prepares ShadowDenoise", ShadowDenoise.prepare(px, w, h, scene, parallel = false) != null)
+            val out = px.copyOf()
+            VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+            // Block-to-block chroma & luma jump across 8x8 boundaries stays smooth
+            var worstStep = 0
+            for (y in 24 until 136) for (x in 24 until 136) {
+                val c0 = out[y * w + x]
+                val c1 = out[y * w + x + 1]
+                for (s in intArrayOf(16, 8, 0)) {
+                    worstStep = maxOf(worstStep, abs(((c0 shr s) and 0xff) - ((c1 shr s) and 0xff)))
+                }
+            }
+            assertTrue("${preset.name} max step $worstStep across 8x8 block edge", worstStep <= 10)
+        }
+    }
+
+    @Test
+    fun depthMap3DRelightSeparatesForegroundAndAddsNormalShading() {
+        val w = 160; val h = 160
+        val px = flat(w, h, rgb(0.76f, 0.84f, 0.92f))
+        val rawDepth = FloatArray(w * h) { 0.1f }
+        val guideLuma = FloatArray(w * h) { 0.83f }
+        for (y in 40 until 140) for (x in 50 until 110) {
+            px[y * w + x] = rgb(0.26f, 0.20f, 0.16f)
+            guideLuma[y * w + x] = 0.21f
+            val dx = (x - 80) / 30f
+            rawDepth[y * w + x] = 0.95f - 0.30f * dx * dx
+        }
+        val depth = DepthMap.refineWithGuide(rawDepth, guideLuma, w, h, radius = 2)
+        val shCenter = FloatArray(2)
+        val shSide = FloatArray(2)
+        depth.shading(0.5f, 0.56f, 0.5f, 0.56f, shCenter)
+        depth.shading(0.34f, 0.56f, 0.5f, 0.56f, shSide)
+        assertTrue("front-facing centre ndotl=${shCenter[0]} > turned side=${shSide[0]}", shCenter[0] > shSide[0] + 0.05f)
+
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, mask = null, depth = depth)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(x: Int, y: Int) = (out[y * w + x] shr 8) and 0xff
+        assertTrue("foreground centre lit brighter (${g(80, 90)}) than turned side (${g(54, 90)})", g(80, 90) > g(54, 90))
+        assertTrue("distant sky stays darkened (${g(15, 15)} < 185)", g(15, 15) < 185)
+    }
+
+    @Test
+    fun guidedFilterSnapsCoarseMaskAndBaseDetailPreservesSharpEdges() {
+        val w = 160; val h = 160
+        // Bright ocean sky outside, shadowed subject inside x in 45..115, y in 30..145, with sharp high-contrast stripe
+        val px = flat(w, h, rgb(0.74f, 0.82f, 0.90f))
+        for (y in 30 until 145) for (x in 45 until 115) {
+            // Crisp dark-vs-mid detail inside subject (simulating eyelash/hat weave)
+            px[y * w + x] = if (y == 70 && x in 60..100) rgb(0.06f, 0.05f, 0.04f) else rgb(0.24f, 0.18f, 0.15f)
+        }
+        // Deliberately misaligned low-res mask (spills 6 px too wide outside the true boundary)
+        val coarseMask = SubjectMask(16, 16, FloatArray(16 * 16) { i ->
+            val mx = i % 16; val my = i / 16
+            if (mx in 4..12 && my in 2..14) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val scene = SceneAnalyzer.analyze(px, w, h, look, coarseMask)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = scene)
+        fun g(x: Int, y: Int) = (out[y * w + x] shr 8) and 0xff
+        // Sky pixel 2 px outside true subject edge (inside coarse spill) stays un-boosted near surrounding sky
+        // Sky pixels inside coarse mask spill (x=38..43) stay smooth with no cutout step and match surrounding sky
+        assertTrue(
+            "no cutout step at coarse mask spill (${g(38, 80)} vs ${g(43, 80)})",
+            abs(g(38, 80) - g(43, 80)) <= 8,
+        )
+        assertTrue(
+            "sky 2px outside subject stays dark near far sky (${g(43, 80)} vs ${g(10, 80)})",
+            abs(g(10, 80) - g(43, 80)) <= 12,
+        )
+        // Sharp 1px eyelash/detail stripe stays crisp relative to surrounding lifted skin
+        assertTrue("lifted skin (${g(80, 68)}) preserves crisp dark stripe (${g(80, 70)})", g(80, 68) - g(80, 70) >= 45)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)

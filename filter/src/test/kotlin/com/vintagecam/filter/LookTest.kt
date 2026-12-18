@@ -44,4 +44,22 @@ class LookTest {
         }
         assertTrue("original() changed pixels by $maxDiff levels", maxDiff <= 2)
     }
+
+    @Test
+    fun keepOriginalSharpnessRemovesDegradationAcrossAllPresets() {
+        for (preset in Presets.ALL) {
+            for (softness in floatArrayOf(0f, Look.DEFAULT_SOFTNESS, 1f)) {
+                val sharp = Look(preset, intensity = 0.85f, softness = softness).keepOriginalSharpness()
+                assertEquals(preset.id, 0f, sharp.softK, 1e-4f)
+                assertEquals(preset.id, 0f, sharp.softKEdge, 1e-4f)
+                assertEquals(0f, sharp.microK, 0f)
+                assertEquals(0f, sharp.aberration, 0f)
+                assertEquals(0f, sharp.glowAmount(), 0f)
+                assertEquals(0f, sharp.grainAmount(4000), 0f)
+                assertEquals(0f, sharp.chromaAmount(4000), 0f)
+                assertEquals(preset.flash * 0.85f, sharp.flashAmount, 1e-6f)
+                assertEquals(preset.flashRelight * 0.85f, sharp.relightAmount, 1e-6f)
+            }
+        }
+    }
 }

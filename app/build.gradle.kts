@@ -92,6 +92,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.exifinterface)
     implementation(libs.mlkit.segmentation.selfie)
+    implementation(libs.litert)
 
     testImplementation(libs.junit)
 }

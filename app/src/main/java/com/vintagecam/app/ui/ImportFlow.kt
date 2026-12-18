@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FlashOn
+import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -64,11 +65,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vintagecam.app.camera.DepthFinder
 import com.vintagecam.app.camera.PhotoDeveloper
 import com.vintagecam.app.camera.SubjectFinder
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
 import com.vintagecam.app.settings.JpegQuality
+import com.vintagecam.filter.DepthMap
 import com.vintagecam.filter.Preset
 import com.vintagecam.filter.SubjectMask
 import kotlinx.coroutines.CancellationException
@@ -107,6 +110,7 @@ fun ImportFlow(
     settings: AppSettings,
     stamp: VintageCamera.Stamp?,
     subjects: SubjectFinder,
+    depths: DepthFinder? = null,
     onSaved: (VintageCamera.Shot) -> Unit,
     onFinish: (String?) -> Unit,
 ) {
@@ -114,10 +118,13 @@ fun ImportFlow(
     val scope = rememberCoroutineScope()
     val first = uris.first()
     var chosen by remember { mutableStateOf(startPreset) }
+    var keepSharpness by remember { mutableStateOf(true) }
     val intensities = remember { mutableStateMapOf<String, Float>() }
     val chosenIntensity = intensities[chosen.id] ?: settings.intensityFor(chosen.id)
-    val chosenLook = remember(chosen, chosenIntensity, settings) {
-        settings.look(chosen).copy(intensity = chosenIntensity)
+    val chosenLook = remember(chosen, chosenIntensity, settings, keepSharpness) {
+        settings.look(chosen).copy(intensity = chosenIntensity).let {
+            if (keepSharpness) it.keepOriginalSharpness() else it
+        }
     }
     val hasFlash = chosen.flashRelight > 0f || chosen.flash > 0f
     var aim by remember(first) { mutableStateOf<Offset?>(null) }
@@ -129,10 +136,12 @@ fun ImportFlow(
     var baseImg by remember { mutableStateOf<ImageBitmap?>(null) }
     var baseFailed by remember { mutableStateOf(false) }
     var mask by remember { mutableStateOf<SubjectMask?>(null) }
+    var depth by remember { mutableStateOf<DepthMap?>(null) }
     var maskReady by remember { mutableStateOf(false) }
     LaunchedEffect(first) {
         maskReady = false
         mask = null
+        depth = null
         val decoded = withContext(Dispatchers.IO) {
             runCatching { PhotoDeveloper.decodeImport(context, first, PREVIEW_SIDE) }.getOrNull()
         }
@@ -144,6 +153,9 @@ fun ImportFlow(
         } else {
             mask = withContext(Dispatchers.Default) {
                 runCatching { subjects.find(decoded) }.getOrNull()
+            }
+            depth = withContext(Dispatchers.Default) {
+                runCatching { depths?.find(decoded) }.getOrNull()
             }
             maskReady = true
         }
@@ -163,6 +175,7 @@ fun ImportFlow(
                     PhotoDeveloper.previewImport(
                         context, first, b, chosenLook, stamp,
                         cachedMask = mask, aimX = curAim?.x, aimY = curAim?.y,
+                        depths = depths, cachedDepth = depth,
                     )
                 }.getOrNull()
             }
@@ -183,7 +196,10 @@ fun ImportFlow(
             val t = renderLock.withLock {
                 withContext(Dispatchers.Default) {
                     runCatching {
-                        PhotoDeveloper.previewImport(context, first, small, settings.look(p), null, cachedMask = mask)
+                        PhotoDeveloper.previewImport(
+                            context, first, small, settings.look(p), null,
+                            cachedMask = mask, depths = depths, cachedDepth = depth,
+                        )
                     }.getOrNull()
                 }
             }
@@ -202,7 +218,7 @@ fun ImportFlow(
         // to the camera capture setting, and save near-lossless unless the user explicitly asked
         // for retro OLD compression on a non-FLASH+ look.
         val longSide = max(settings.resolution.longSide, IMPORT_MAX_SIDE)
-        val quality = if (settings.jpeg == JpegQuality.OLD && chosen.flashRelight <= 0f) {
+        val quality = if (!keepSharpness && settings.jpeg == JpegQuality.OLD && chosen.flashRelight <= 0f) {
             settings.jpeg.value
         } else {
             max(settings.jpeg.value, IMPORT_JPEG_QUALITY)
@@ -221,6 +237,7 @@ fun ImportFlow(
                             PhotoDeveloper.importPhoto(
                                 context, uri, look, stamp, longSide, quality, saveTo.relativePath, subjects,
                                 cachedMask = if (i == 0) mask else null, aimX = curAim?.x, aimY = curAim?.y,
+                                depths = depths, cachedDepth = if (i == 0) depth else null,
                             )
                         }.getOrNull()
                     }
@@ -372,7 +389,7 @@ fun ImportFlow(
                 }
             }
 
-            // strength slider for fine-tuning on the imported picture
+            // strength slider & keep-original-sharpness chip for fine-tuning on the imported picture
             if (!working) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
@@ -388,6 +405,24 @@ fun ImportFlow(
                         "${(chosenIntensity * 100).roundToInt()}%",
                         style = Spec.copy(color = Accent, textAlign = TextAlign.End),
                         modifier = Modifier.width(42.dp),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    GlassChip(
+                        "Giữ nét gốc",
+                        icon = Icons.Outlined.HighQuality,
+                        active = keepSharpness,
+                    ) { keepSharpness = !keepSharpness }
+                    Text(
+                        if (keepSharpness) "Chỉ chỉnh màu, giữ nguyên độ nét" else "Áp kèm ánh sáng glow & nét của tông",
+                        style = UiCaption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }

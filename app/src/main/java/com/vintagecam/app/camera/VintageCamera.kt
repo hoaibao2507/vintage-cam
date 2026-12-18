@@ -124,6 +124,8 @@ class VintageCamera(private val context: Context) {
 
     /** Finds the person in saved photos for the smart look and the flash light. */
     val subjects = SubjectFinder()
+    /** Estimates 3D inverse depth for realistic flash relighting ([Presets.FLASH_PLUS]). */
+    val depths = DepthFinder(context)
     /**
      * The viewfinder's [Scene], from the same small preview frames as the tone reference, eased
      * from frame to frame. Only touched on analysisExecutor (read by the GL thread via [sceneTarget]).
@@ -585,7 +587,7 @@ class VintageCamera(private val context: Context) {
                         val full = frame.decodeFull(out.longSide)
                         val prepared = PhotoDeveloper.prepare(full, frame.rotation, mirror, out.longSide, out.ratio)
                         val (toneCurves, previewScene) = quick.get()
-                        val sc = previewScene ?: PhotoDeveloper.sceneOf(prepared, look, toneCurves, subjects, flashFired)
+                        val sc = previewScene ?: PhotoDeveloper.sceneOf(prepared, look, toneCurves, subjects, flashFired, depths = depths)
                         val rendered = PhotoDeveloper.render(prepared, look, stamp, toneCurves, sc)
                         // encoding (one core) overlaps the next photo's developing (all cores)
                         saveSlot.acquire()
@@ -624,7 +626,7 @@ class VintageCamera(private val context: Context) {
                         small, frame.rotation, mirror, min(PREVIEW_LONG_SIDE, out.longSide), out.ratio,
                     )
                     // person mask and highlights, worked out once here and reused for the full photo
-                    val sc = PhotoDeveloper.sceneOf(prepared, look, tone, subjects, flashFired)
+                    val sc = PhotoDeveloper.sceneOf(prepared, look, tone, subjects, flashFired, depths = depths)
                     scene = sc
                     // the full photo can go on now; the quick look's own render runs alongside
                     quick.complete(tone to sc)
@@ -739,7 +741,10 @@ class VintageCamera(private val context: Context) {
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
         // queued behind the photos still being developed, which may need it
-        developExecutor.execute { subjects.close() }
+        developExecutor.execute {
+            subjects.close()
+            depths.close()
+        }
         // after the photos still developing have been handed over
         developExecutor.execute { saveExecutor.shutdown() }
         developExecutor.shutdown()

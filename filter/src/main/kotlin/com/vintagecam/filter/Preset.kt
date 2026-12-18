@@ -93,6 +93,22 @@ class Preset(
 ) {
     val isUserLut: Boolean get() = lut != null
 
+    /** Copy of this preset keeping its baked colour grade, flash and vignette with zero grain, glow or lens blur. */
+    val sharpCopy: Preset by lazy {
+        if (grain == 0f && chromaNoise == 0f && bloom == 0f && softness == Look.NEUTRAL_SOFTNESS &&
+            edgeSoftness == 0f && aberration == 0f && microContrast == 1f
+        ) this
+        else Preset(
+            id = id, name = name,
+            vignette = vignette,
+            softness = Look.NEUTRAL_SOFTNESS,
+            monochrome = monochrome,
+            flash = flash,
+            flashRelight = flashRelight,
+            lut = grade,
+        )
+    }
+
     /**
      * The whole colour pipeline as one 3D LUT (see [ColorGrade]); an imported LUT is used as is.
      * Baked on first use, which takes a few tens of ms: warm it up off the UI thread.
@@ -178,13 +194,12 @@ object Presets {
         shadowTint = floatArrayOf(-0.006f, 0.006f, 0.020f),
         highlightTint = floatArrayOf(0.010f, 0.006f, -0.004f),
         vignette = 0.22f,
-        grain = 0.040f,
-        chromaNoise = 0.030f,
-        bloom = 0.24f,
-        bloomThreshold = 0.72f,
-        // natural sharpness in the middle, corners that go very soft; barely any colour fringe
-        edgeSoftness = 0.38f,
-        aberration = 0.0006f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.14f,
+        bloomThreshold = 0.80f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -223,15 +238,14 @@ object Presets {
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // lighter than before the flash light: its fall-off darkens the background already; the
         // rest is the small flash tube's uneven cover at wide angle (darker corners)
-        vignette = 0.26f,
-        grain = 0.045f,
-        chromaNoise = 0.040f,
-        bloom = 0.26f,
-        bloomThreshold = 0.76f,
-        // crisper in the middle where the flash lands, soft corners
-        softness = 0.38f,
-        edgeSoftness = 0.30f,
-        aberration = 0.0008f,
+        vignette = 0.22f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.82f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        edgeSoftness = 0f,
+        aberration = 0f,
         // the flash itself: subject lit, background falling off behind it
         flash = 1f,
     )
@@ -253,25 +267,24 @@ object Presets {
             -0.01f, 0.02f, 0.99f,
         ),
         hues = HueTune(
-            red = HueBand(sat = -0.02f),
-            // flash-lit skin reads clean and even, slightly lifted rather than flushed
-            orange = HueBand(sat = -0.08f, lum = 0.02f),
-            yellow = HueBand(sat = -0.04f),
-            aqua = HueBand(hue = 6f, sat = -0.02f),
-            blue = HueBand(sat = 0.06f, lum = -0.06f),
+            red = HueBand(sat = -0.01f),
+            // flash-lit skin stays warm and natural rather than pale/ashy against outdoor light
+            orange = HueBand(sat = -0.04f, lum = 0.02f),
+            yellow = HueBand(sat = -0.03f),
+            aqua = HueBand(hue = 4f, sat = -0.01f),
+            blue = HueBand(sat = 0.05f, lum = -0.04f),
         ),
-        // restrained S-curve and full whitePoint keep bright textures (hat weave, sunlit clothes)
-        // crisp without banding or amplified shadow noise
-        contrast = 0.28f,
-        gamma = 1.01f,
+        // punchy flash contrast with rich deep blacks and crisp highlight detail
+        contrast = 0.30f,
+        gamma = 1.0f,
         whitePoint = 0.98f,
-        blackLift = 0.005f,
+        blackLift = 0.0f,
         whiteLevel = 0.985f,
-        saturation = 0.97f,
+        saturation = 0.98f,
         shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // gentle wide-angle flash tube falloff at the corners
-        vignette = 0.16f,
+        vignette = 0.14f,
         // no artificial grain, chroma noise, hazy bloom, corner blur or fringing so lifted
         // photos keep the sharpness and cleanliness of the input image
         grain = 0f,
@@ -316,19 +329,17 @@ object Presets {
         saturation = 0.88f,
         shadowTint = floatArrayOf(0.012f, 0.020f, -0.006f),
         highlightTint = floatArrayOf(0.045f, 0.014f, -0.026f),
-        vignette = 0.35f,
-        grain = 0.055f,
-        // medium film grain, visible when the photo fills the screen
-        grainSize = 2.4f,
-        chromaNoise = 0.050f,
-        bloom = 0.40f,
-        bloomThreshold = 0.62f,
+        vignette = 0.30f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.18f,
+        bloomThreshold = 0.74f,
         bloomTint = floatArrayOf(1.0f, 0.55f, 0.30f),
-        // soft old optics and flat local contrast
-        softness = 0.80f,
-        microContrast = 0.70f,
-        edgeSoftness = 0.15f,
-        aberration = 0.0008f,
+        // gentle warmth without smearing fine detail
+        softness = 0.48f,
+        microContrast = 0.94f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -368,16 +379,15 @@ object Presets {
         saturation = 1.05f,
         shadowTint = floatArrayOf(-0.020f, 0.012f, 0.034f),
         highlightTint = floatArrayOf(-0.004f, 0.016f, 0.016f),
-        vignette = 0.25f,
-        grain = 0.045f,
-        chromaNoise = 0.035f,
-        bloom = 0.25f,
-        bloomThreshold = 0.72f,
-        // crisp, over-sharpened edges over noise-reduced, smoothed mid-size detail
-        softness = 0.32f,
-        microContrast = 0.90f,
-        edgeSoftness = 0.14f,
-        aberration = 0.0012f,
+        vignette = 0.22f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.14f,
+        bloomThreshold = 0.80f,
+        softness = 0.40f,
+        microContrast = 1f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -407,10 +417,11 @@ object Presets {
         whitePoint = 0.97f,
         blackLift = 0.012f,
         highlightTint = floatArrayOf(0.012f, 0.006f, -0.010f),
-        vignette = 0.32f,
-        grain = 0.075f,
-        bloom = 0.22f,
-        bloomThreshold = 0.72f,
+        vignette = 0.28f,
+        grain = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.82f,
+        softness = Look.NEUTRAL_SOFTNESS,
         monochrome = true,
     )
 
@@ -455,15 +466,13 @@ object Presets {
         shadowTint = floatArrayOf(-0.010f, 0.014f, 0.016f),
         highlightTint = floatArrayOf(0.010f, 0.004f, 0.004f),
         vignette = 0.08f,
-        // the cleanest sensor of its day
-        grain = 0.030f,
-        chromaNoise = 0.020f,
-        bloom = 0.20f,
-        bloomThreshold = 0.72f,
-        // crisp edges with the in-camera sharpening's halo, softer corners at wide angle
-        softness = 0.36f,
-        edgeSoftness = 0.28f,
-        aberration = 0.0014f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.80f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -505,16 +514,14 @@ object Presets {
         saturation = 1.02f,
         shadowTint = floatArrayOf(0.0f, 0.002f, 0.010f),
         highlightTint = floatArrayOf(0.008f, 0.005f, -0.002f),
-        vignette = 0.20f,
-        // very fine grain, a touch more of it (lighter noise reduction)
-        grain = 0.040f,
-        chromaNoise = 0.025f,
-        bloom = 0.20f,
-        bloomThreshold = 0.75f,
-        // soft, barely processed detail; Nikkor even to the corners with very little fringing
-        softness = 0.66f,
-        edgeSoftness = 0.08f,
-        aberration = 0.0006f,
+        vignette = 0.18f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.82f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -556,18 +563,16 @@ object Presets {
         saturation = 1.12f,
         shadowTint = floatArrayOf(0.010f, 0.0f, 0.016f),
         highlightTint = floatArrayOf(0.016f, 0.010f, -0.008f),
-        vignette = 0.24f,
-        // the noisiest of the brand looks, with noise reduction smoothing the finest texture
-        grain = 0.055f,
-        chromaNoise = 0.048f,
-        bloom = 0.25f,
-        bloomThreshold = 0.72f,
+        vignette = 0.22f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.14f,
+        bloomThreshold = 0.80f,
         bloomTint = floatArrayOf(1.0f, 0.90f, 0.70f),
-        // slightly soft, no halos; very soft corners and a visible fringe on the wide end
-        softness = 0.64f,
-        microContrast = 0.94f,
-        edgeSoftness = 0.32f,
-        aberration = 0.0016f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        microContrast = 1f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -611,18 +616,15 @@ object Presets {
         shadowTint = floatArrayOf(0.012f, 0.006f, 0.0f),
         highlightTint = floatArrayOf(0.004f, 0.003f, 0.0f),
         vignette = 0.08f,
-        grain = 0.030f,
-        chromaNoise = 0.020f,
-        // glow only from real light sources (lamps, sun through leaves, water sparkle), not from
-        // whole areas of sky, sand or a white shirt
-        bloom = 0.22f,
-        bloomThreshold = 0.82f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.84f,
         bloomTint = floatArrayOf(1.0f, 0.88f, 0.74f),
-        // crisp enough for eyes and hair while skinGuard keeps skin smooth
-        softness = 0.38f,
-        microContrast = 0.90f,
-        edgeSoftness = 0.15f,
-        aberration = 0.0005f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        microContrast = 1f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     /**
@@ -659,16 +661,14 @@ object Presets {
         shadowTint = floatArrayOf(-0.014f, 0.010f, 0.010f),
         highlightTint = floatArrayOf(-0.004f, 0.002f, 0.006f),
         vignette = 0.06f,
-        grain = 0.050f,
-        grainEven = 0.70f,
-        chromaNoise = 0.030f,
-        bloom = 0.16f,
-        bloomThreshold = 0.80f,
-        // crisp, visibly sharpened detail with a little extra bite
-        softness = 0.26f,
-        microContrast = 1.05f,
-        edgeSoftness = 0.10f,
-        aberration = 0.0007f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.10f,
+        bloomThreshold = 0.84f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        microContrast = 1f,
+        edgeSoftness = 0f,
+        aberration = 0f,
     )
 
     val ALL = listOf(IXUS, FLASH, FLASH_PLUS, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, DIGI, MONO)
@@ -687,10 +687,11 @@ object Presets {
     fun fromLut(id: String, name: String, lut: Lut3D) = Preset(
         id = id, name = name,
         vignette = 0.20f,
-        grain = 0.040f,
-        chromaNoise = 0.030f,
-        bloom = 0.20f,
-        bloomThreshold = 0.74f,
+        grain = 0f,
+        chromaNoise = 0f,
+        bloom = 0.12f,
+        bloomThreshold = 0.80f,
+        softness = Look.NEUTRAL_SOFTNESS,
         lut = lut,
     )
 }

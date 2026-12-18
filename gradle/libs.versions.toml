@@ -11,6 +11,8 @@ exifinterface = "1.4.2"
 junit = "4.13.2"
 # Person segmentation for the smart look; the model is bundled in the app (no download at run time).
 mlkitSelfie = "16.0.0-beta6"
+# On-device monocular depth estimation (MiDaS small fp16) for 3D flash relighting.
+litert = "1.4.2"
 
 [libraries]
 camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
@@ -30,6 +32,7 @@ androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx"
 androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 junit = { module = "junit:junit", version.ref = "junit" }
 mlkit-segmentation-selfie = { module = "com.google.mlkit:segmentation-selfie", version.ref = "mlkitSelfie" }
+litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
