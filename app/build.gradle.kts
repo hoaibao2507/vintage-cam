@@ -93,6 +93,7 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.mlkit.segmentation.selfie)
     implementation(libs.litert)
+    implementation(libs.litert.gpu)
 
     testImplementation(libs.junit)
 }

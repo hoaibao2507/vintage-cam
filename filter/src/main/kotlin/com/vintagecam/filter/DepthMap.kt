@@ -71,9 +71,9 @@ class DepthMap(val w: Int, val h: Int, val data: FloatArray) {
         val nLen = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)
         nx /= nLen; ny /= nLen; nz /= nLen
 
-        // On-camera Xenon flash sits slightly above the lens, directed toward the subject centre.
-        var lx = (sx - u) * 0.32f
-        var ly = (sy - v) * 0.32f - 0.14f
+        // On-camera Xenon flash sits slightly above the lens, aimed toward the subject centre.
+        var lx = (sx - u) * 0.28f
+        var ly = (sy - v) * 0.28f - 0.18f
         var lz = 1.0f
         val lLen = sqrt(lx * lx + ly * ly + lz * lz)
         lx /= lLen; ly /= lLen; lz /= lLen
@@ -92,22 +92,27 @@ class DepthMap(val w: Int, val h: Int, val data: FloatArray) {
     }
 
     private fun computeNormals(): FloatArray {
-        // One gentle 3×3 smoothing pass keeps intra-surface gradients smooth without faceting.
-        val s = FloatArray(w * h)
-        for (y in 0 until h) {
-            val ym = max(0, y - 1) * w; val y0 = y * w; val yp = min(h - 1, y + 1) * w
-            for (x in 0 until w) {
-                val xm = max(0, x - 1); val xp = min(w - 1, x + 1)
-                s[y0 + x] = (
-                    data[ym + xm] + 2f * data[ym + x] + data[ym + xp] +
-                        2f * data[y0 + xm] + 4f * data[y0 + x] + 2f * data[y0 + xp] +
-                        data[yp + xm] + 2f * data[yp + x] + data[yp + xp]
-                    ) * (1f / 16f)
+        // Three gentle 3×3 smoothing passes remove coarse 256×256 neural depth stair-stepping
+        // so slim arms and shoulders get smooth, organic 3D shading instead of plastic stripes.
+        var s = data.copyOf(w * h)
+        var next = FloatArray(w * h)
+        repeat(3) {
+            for (y in 0 until h) {
+                val ym = max(0, y - 1) * w; val y0 = y * w; val yp = min(h - 1, y + 1) * w
+                for (x in 0 until w) {
+                    val xm = max(0, x - 1); val xp = min(w - 1, x + 1)
+                    next[y0 + x] = (
+                        s[ym + xm] + 2f * s[ym + x] + s[ym + xp] +
+                            2f * s[y0 + xm] + 4f * s[y0 + x] + 2f * s[y0 + xp] +
+                            s[yp + xm] + 2f * s[yp + x] + s[yp + xp]
+                        ) * (1f / 16f)
+                }
             }
+            val tmp = s; s = next; next = tmp
         }
         val out = FloatArray(w * h * 3)
-        val scaleX = w * 0.42f
-        val scaleY = h * 0.42f
+        val scaleX = w * 0.26f
+        val scaleY = h * 0.26f
         for (y in 0 until h) {
             val ym = max(0, y - 1) * w; val y0 = y * w; val yp = min(h - 1, y + 1) * w
             for (x in 0 until w) {

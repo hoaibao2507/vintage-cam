@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.graphics.ImageFormat
+import android.graphics.Matrix
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.net.Uri
@@ -19,6 +20,7 @@ import androidx.camera.camera2.interop.applyCamera2InteropAsync
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
@@ -123,7 +125,7 @@ class VintageCamera(private val context: Context) {
     @Volatile private var refTime = 0L
 
     /** Finds the person in saved photos for the smart look and the flash light. */
-    val subjects = SubjectFinder()
+    val subjects = SubjectFinder(context)
     /** Estimates 3D inverse depth for realistic flash relighting ([Presets.FLASH_PLUS]). */
     val depths = DepthFinder(context)
     /**
@@ -134,7 +136,17 @@ class VintageCamera(private val context: Context) {
     /** The GPU viewfinder to hand [viewScene] to. */
     @Volatile private var sceneTarget: GlViewfinder? = null
 
+    /** Double-buffered quantized byte arrays for lock-free GL_R8 mask upload. */
+    private val maskBuffers = arrayOf(ByteArray(0), ByteArray(0))
+    private var maskBufIdx = 0
+    private var lastMaskAt = 0L
+    private var maskShown = false
+    /** True while a still capture is running so ImageAnalysis yields MODNet immediately. */
+    @Volatile private var capturing = false
+
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    /** Dedicated decoupled thread for CameraX ImageAnalysis + MODNet preview matting. */
+    private val maskExecutor = Executors.newSingleThreadExecutor()
     private val captureExecutor = Executors.newSingleThreadExecutor()
     private val developExecutor = Executors.newSingleThreadExecutor()
     /** JPEG encoding and writing, so the next photo can be developed meanwhile. */
@@ -238,6 +250,23 @@ class VintageCamera(private val context: Context) {
             capture = c
             useCases += c
 
+            // Decoupled live MODNet-LiteRT matting stream: STRATEGY_KEEP_ONLY_LATEST drops stale
+            // frames whenever inference is busy, so the viewfinder stays smooth at 30–60 FPS while
+            // the person mask updates independently at ~10–15 FPS.
+            val maskAnalysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                .setResolutionSelector(resolution(Size(640, 480)))
+                .build()
+            maskAnalysis.setAnalyzer(maskExecutor) { image ->
+                try {
+                    processPreviewMask(image, glView)
+                } finally {
+                    image.close()
+                }
+            }
+            useCases += maskAnalysis
+
             val cases = useCases.toTypedArray()
             val cam = if (selector === base) provider.bindToLifecycle(owner, base, *cases) else {
                 // Some makers list the mode but refuse this set of streams: fall back to normal.
@@ -285,8 +314,61 @@ class VintageCamera(private val context: Context) {
             }
             camera = null; preview = null; capture = null
             refHist = null
+            maskShown = false
+            sceneTarget?.clearPersonMask()
             _aeAfLocked.value = false
         }, mainExecutor)
+    }
+
+    /**
+     * Runs single-pass MODNet-LiteRT on a CameraX `ImageAnalysis` frame off the GL/preview path.
+     * Immediately drops frames when hidden, comparing, capturing, or throttled (> 12.5 FPS).
+     */
+    private fun processPreviewMask(image: ImageProxy, glView: GlViewfinder) {
+        val lk = look
+        val needMask = !realFlashOn && (lk.relightAmount > 0f || lk.flashAmount > 0f || lk.smart)
+        if (!needMask) {
+            if (maskShown) {
+                maskShown = false
+                glView.clearPersonMask()
+            }
+            return
+        }
+        if (glView.hidden || glView.compare || capturing) return
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastMaskAt < MIN_MASK_INTERVAL_MS) return
+        lastMaskAt = now
+
+        val raw = runCatching { image.toBitmap() }.getOrNull() ?: return
+        val rot = image.imageInfo.rotationDegrees
+        val mirror = isFront
+        val upright = if (rot != 0 || mirror) {
+            val m = Matrix().apply {
+                postRotate(rot.toFloat())
+                if (mirror) postScale(-1f, 1f)
+            }
+            Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true).also {
+                if (it !== raw) raw.recycle()
+            }
+        } else raw
+        val mask = try {
+            subjects.findPreview(upright)
+        } finally {
+            upright.recycle()
+        } ?: return
+
+        val n = mask.w * mask.h
+        var buf = maskBuffers[maskBufIdx]
+        if (buf.size < n) {
+            buf = ByteArray(n)
+            maskBuffers[maskBufIdx] = buf
+        }
+        for (i in 0 until n) {
+            buf[i] = (mask.data[i] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
+        }
+        maskBufIdx = 1 - maskBufIdx
+        maskShown = true
+        glView.updatePersonMask(buf, mask.w, mask.h)
     }
 
     private fun resolution(size: Size) = ResolutionSelector.Builder()
@@ -560,12 +642,14 @@ class VintageCamera(private val context: Context) {
         val mirror = isFront
         // A real flash lights the still but not the preview frames: don't match tones then.
         val flashMayFire = !isFront && hasFlashUnit && flashMode != ImageCapture.FLASH_MODE_OFF
+        capturing = true
         c.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val frame = try {
                     Frame.grab(image)
                 } catch (t: Throwable) {
                     Log.e(TAG, "reading the capture failed", t)
+                    capturing = false
                     mainExecutor.execute { onFailure("Chụp thất bại: ${t.message}") }
                     return
                 } finally {
@@ -638,10 +722,12 @@ class VintageCamera(private val context: Context) {
                 } finally {
                     // never leave the full photo waiting
                     quick.complete(tone to scene)
+                    capturing = false
                 }
             }
 
             override fun onError(exception: ImageCaptureException) {
+                capturing = false
                 Log.e(TAG, "capture failed", exception)
                 mainExecutor.execute { onFailure("Chụp thất bại: ${exception.message}") }
             }
@@ -738,7 +824,9 @@ class VintageCamera(private val context: Context) {
 
     fun shutdown() {
         sceneTarget?.onReference = null
+        sceneTarget?.clearPersonMask()
         analysisExecutor.shutdown()
+        maskExecutor.shutdown()
         captureExecutor.shutdown()
         // queued behind the photos still being developed, which may need it
         developExecutor.execute {
@@ -752,6 +840,8 @@ class VintageCamera(private val context: Context) {
 
     private companion object {
         const val TAG = "VintageCamera"
+        /** Minimum interval between live preview MODNet updates (~12.5 FPS cap). */
+        const val MIN_MASK_INTERVAL_MS = 80L
         /** The quick preview is decoded with a long side of at least this… */
         const val PREVIEW_DECODE_SIDE = 1024
         /** …and developed at most this big: sharp on a phone screen, ~10× less work than 12 MP. */

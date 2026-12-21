@@ -258,33 +258,33 @@ object Presets {
      */
     val FLASH_PLUS = Preset(
         id = "flash_plus", name = "FLASH+",
-        exposure = 1.02f,
-        // clean Xenon daylight (~5500 K): neutral whites, slightly cool to counter ambient casts
-        wb = floatArrayOf(0.99f, 0.99f, 1.015f),
+        exposure = 1.0f,
+        // clean Xenon daylight (~5600 K): neutral whites, slightly cool to counter ambient casts
+        wb = floatArrayOf(0.985f, 0.990f, 1.018f),
         mixer = floatArrayOf(
-            1.03f, -0.02f, -0.01f,
+            1.02f, -0.01f, -0.01f,
             -0.01f, 1.02f, -0.01f,
             -0.01f, 0.02f, 0.99f,
         ),
         hues = HueTune(
-            red = HueBand(sat = -0.01f),
-            // flash-lit skin stays warm and natural rather than pale/ashy against outdoor light
-            orange = HueBand(sat = -0.04f, lum = 0.02f),
-            yellow = HueBand(sat = -0.03f),
-            aqua = HueBand(hue = 4f, sat = -0.01f),
-            blue = HueBand(sat = 0.05f, lum = -0.04f),
+            red = HueBand(sat = -0.02f),
+            // flash-lit skin stays warm and natural rather than chalky or flushed
+            orange = HueBand(sat = -0.05f, lum = 0.015f),
+            yellow = HueBand(sat = -0.04f),
+            aqua = HueBand(hue = 4f, sat = -0.02f),
+            blue = HueBand(sat = 0.04f, lum = -0.04f),
         ),
-        // punchy flash contrast with rich deep blacks and crisp highlight detail
-        contrast = 0.30f,
+        // crisp flash contrast with rich deep blacks and preserved highlight texture
+        contrast = 0.26f,
         gamma = 1.0f,
-        whitePoint = 0.98f,
+        whitePoint = 1.0f,
         blackLift = 0.0f,
-        whiteLevel = 0.985f,
+        whiteLevel = 0.975f,
         saturation = 0.98f,
-        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.008f),
+        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.006f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
         // gentle wide-angle flash tube falloff at the corners
-        vignette = 0.14f,
+        vignette = 0.12f,
         // no artificial grain, chroma noise, hazy bloom, corner blur or fringing so lifted
         // photos keep the sharpness and cleanliness of the input image
         grain = 0f,

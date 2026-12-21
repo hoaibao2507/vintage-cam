@@ -4,43 +4,57 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * 2-channel Fast Guided Image Filter (luminance + warm-cool `R−B` chroma, O(N) sliding box
- * filter). Aligns a coarse [SubjectMask] (`384×384`) onto full-resolution optical boundaries even
- * where shadowed skin matches dark ocean/foliage in brightness, preventing armpit/shoulder halos.
+ * Full 3-channel RGB Fast Guided Image Filter (He, Sun & Tang 2013, O(N) sliding box filter).
+ *
+ * Unlike a 2-channel `(luma, R−B)` filter, full symmetric 3×3 RGB covariance cleanly separates
+ * warm skin, tan straw hats, cyan shirts, green foliage, and blue ocean/sky at full resolution,
+ * with smooth, blotch-free edges even on slim arms and curved silhouettes.
  */
 internal object GuidedFilter {
     private const val INV255 = 1f / 255f
 
     /**
-     * Refines [sampleMask] using luminance and `(R − B)` chroma of [px] (`w × h`) as guidance,
-     * returning quantized `0..255` coverage in a compact `ByteArray(w * h)`.
+     * Refines [sampleMask] using full RGB colour of [px] (`w × h`) as guidance, returning
+     * quantized `0..255` coverage in a compact `ByteArray(w * h)`.
      */
     fun refineToBytes(
         px: IntArray,
         w: Int,
         h: Int,
         parallel: Boolean = true,
-        radius: Int = max(9, min(w, h) / 72),
-        eps: Float = 0.0022f,
+        radius: Int = max(6, min(w, h) / 64),
+        eps: Float = 0.0018f,
+        lo: Float = 0.10f,
+        hi: Float = 0.85f,
         sampleMask: (u: Float, v: Float) -> Float,
     ): ByteArray {
         val out = ByteArray(w * h)
         if (w < 2 || h < 2) return out
 
-        val s = if (min(w, h) >= 640) 2 else 1
+        val shortSide = min(w, h)
+        val s = when {
+            shortSide >= 1800 -> 3
+            shortSide >= 640 -> 2
+            else -> 1
+        }
         val sw = max(2, (w + s - 1) / s)
         val sh = max(2, (h + s - 1) / s)
-        val r = max(2, radius / s)
+        val r = max(3, radius / s)
         val nSub = sw * sh
 
-        val lSub = FloatArray(nSub)
-        val cSub = FloatArray(nSub)
+        val rSub = FloatArray(nSub)
+        val gSub = FloatArray(nSub)
+        val bSub = FloatArray(nSub)
         val pSub = FloatArray(nSub)
-        val llSub = FloatArray(nSub)
-        val ccSub = FloatArray(nSub)
-        val lcSub = FloatArray(nSub)
-        val lpSub = FloatArray(nSub)
-        val cpSub = FloatArray(nSub)
+        val rrSub = FloatArray(nSub)
+        val rgSub = FloatArray(nSub)
+        val rbSub = FloatArray(nSub)
+        val ggSub = FloatArray(nSub)
+        val gbSub = FloatArray(nSub)
+        val bbSub = FloatArray(nSub)
+        val rpSub = FloatArray(nSub)
+        val gpSub = FloatArray(nSub)
+        val bpSub = FloatArray(nSub)
 
         val invW = 1f / w
         val invH = 1f / h
@@ -52,57 +66,86 @@ internal object GuidedFilter {
             for (sx in 0 until sw) {
                 val ix = min(w - 1, sx * s + s / 2)
                 val px0 = px[rowSrc + ix]
-                val r8 = (px0 shr 16) and 0xff
-                val g8 = (px0 shr 8) and 0xff
-                val b8 = px0 and 0xff
-                val lum = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
-                val chr = 0.5f + 0.5f * (r8 - b8) * INV255
+                val rf = ((px0 shr 16) and 0xff) * INV255
+                val gf = ((px0 shr 8) and 0xff) * INV255
+                val bf = (px0 and 0xff) * INV255
                 val p = sampleMask((ix + 0.5f) * invW, v)
                 val k = rowSub + sx
-                lSub[k] = lum
-                cSub[k] = chr
+                rSub[k] = rf
+                gSub[k] = gf
+                bSub[k] = bf
                 pSub[k] = p
-                llSub[k] = lum * lum
-                ccSub[k] = chr * chr
-                lcSub[k] = lum * chr
-                lpSub[k] = lum * p
-                cpSub[k] = chr * p
+                rrSub[k] = rf * rf
+                rgSub[k] = rf * gf
+                rbSub[k] = rf * bf
+                ggSub[k] = gf * gf
+                gbSub[k] = gf * bf
+                bbSub[k] = bf * bf
+                rpSub[k] = rf * p
+                gpSub[k] = gf * p
+                bpSub[k] = bf * p
             }
         }
 
         val scratch = FloatArray(nSub)
-        val mL = boxMean(lSub, sw, sh, r, scratch)
-        val mC = boxMean(cSub, sw, sh, r, scratch)
+        val mR = boxMean(rSub, sw, sh, r, scratch)
+        val mG = boxMean(gSub, sw, sh, r, scratch)
+        val mB = boxMean(bSub, sw, sh, r, scratch)
         val mP = boxMean(pSub, sw, sh, r, scratch)
-        val mLL = boxMean(llSub, sw, sh, r, scratch)
-        val mCC = boxMean(ccSub, sw, sh, r, scratch)
-        val mLC = boxMean(lcSub, sw, sh, r, scratch)
-        val mLP = boxMean(lpSub, sw, sh, r, scratch)
-        val mCP = boxMean(cpSub, sw, sh, r, scratch)
+        val mRR = boxMean(rrSub, sw, sh, r, scratch)
+        val mRG = boxMean(rgSub, sw, sh, r, scratch)
+        val mRB = boxMean(rbSub, sw, sh, r, scratch)
+        val mGG = boxMean(ggSub, sw, sh, r, scratch)
+        val mGB = boxMean(gbSub, sw, sh, r, scratch)
+        val mBB = boxMean(bbSub, sw, sh, r, scratch)
+        val mRP = boxMean(rpSub, sw, sh, r, scratch)
+        val mGP = boxMean(gpSub, sw, sh, r, scratch)
+        val mBP = boxMean(bpSub, sw, sh, r, scratch)
 
-        val aL = FloatArray(nSub)
-        val aC = FloatArray(nSub)
-        val b = FloatArray(nSub)
+        // Reuse covariance buffers for linear coefficients (aR, aG, aB, b0) to minimize allocation.
+        val aR = rrSub
+        val aG = rgSub
+        val aB = rbSub
+        val b0 = ggSub
         for (i in 0 until nSub) {
-            val l0 = mL[i]
-            val c0 = mC[i]
-            val p0 = mP[i]
-            val varL = max(0f, mLL[i] - l0 * l0) + eps
-            val varC = max(0f, mCC[i] - c0 * c0) + eps
-            val covLC = mLC[i] - l0 * c0
-            val covLP = mLP[i] - l0 * p0
-            val covCP = mCP[i] - c0 * p0
-            val det = max(eps * eps, varL * varC - covLC * covLC)
-            val al = (varC * covLP - covLC * covCP) / det
-            val ac = (varL * covCP - covLC * covLP) / det
-            aL[i] = al
-            aC[i] = ac
-            b[i] = p0 - al * l0 - ac * c0
+            val mr = mR[i]
+            val mg = mG[i]
+            val mb = mB[i]
+            val mp = mP[i]
+            val s00 = max(0f, mRR[i] - mr * mr) + eps
+            val s01 = mRG[i] - mr * mg
+            val s02 = mRB[i] - mr * mb
+            val s11 = max(0f, mGG[i] - mg * mg) + eps
+            val s12 = mGB[i] - mg * mb
+            val s22 = max(0f, mBB[i] - mb * mb) + eps
+
+            // Symmetric 3×3 cofactors of (Σ + εI)
+            val c00 = s11 * s22 - s12 * s12
+            val c01 = s02 * s12 - s01 * s22
+            val c02 = s01 * s12 - s02 * s11
+            val c11 = s00 * s22 - s02 * s02
+            val c12 = s01 * s02 - s00 * s12
+            val c22 = s00 * s11 - s01 * s01
+            val det = s00 * c00 + s01 * c01 + s02 * c02
+            val invDet = if (det > 1e-12f) 1f / det else 0f
+
+            val covR = mRP[i] - mr * mp
+            val covG = mGP[i] - mg * mp
+            val covB = mBP[i] - mb * mp
+
+            val ar = (c00 * covR + c01 * covG + c02 * covB) * invDet
+            val ag = (c01 * covR + c11 * covG + c12 * covB) * invDet
+            val ab = (c02 * covR + c12 * covG + c22 * covB) * invDet
+            aR[i] = ar
+            aG[i] = ag
+            aB[i] = ab
+            b0[i] = mp - ar * mr - ag * mg - ab * mb
         }
 
-        val meanAL = boxMean(aL, sw, sh, r, scratch)
-        val meanAC = boxMean(aC, sw, sh, r, scratch)
-        val meanB = boxMean(b, sw, sh, r, scratch)
+        val meanAR = boxMean(aR, sw, sh, r, scratch)
+        val meanAG = boxMean(aG, sw, sh, r, scratch)
+        val meanAB = boxMean(aB, sw, sh, r, scratch)
+        val meanB = boxMean(b0, sw, sh, r, scratch)
 
         val invS = 1f / s
         VintageEngine.forRows(h, parallel) { y0, y1 ->
@@ -120,26 +163,24 @@ internal object GuidedFilter {
                     val sx1 = min(sx0 + 1, sw - 1)
                     val tx = fx - sx0
 
-                    val alTop = meanAL[row0 + sx0] + (meanAL[row0 + sx1] - meanAL[row0 + sx0]) * tx
-                    val alBot = meanAL[row1 + sx0] + (meanAL[row1 + sx1] - meanAL[row1 + sx0]) * tx
-                    val mal = alTop + (alBot - alTop) * ty
+                    val i00 = row0 + sx0; val i10 = row0 + sx1
+                    val i01 = row1 + sx0; val i11 = row1 + sx1
+                    val w00 = (1f - tx) * (1f - ty); val w10 = tx * (1f - ty)
+                    val w01 = (1f - tx) * ty; val w11 = tx * ty
 
-                    val acTop = meanAC[row0 + sx0] + (meanAC[row0 + sx1] - meanAC[row0 + sx0]) * tx
-                    val acBot = meanAC[row1 + sx0] + (meanAC[row1 + sx1] - meanAC[row1 + sx0]) * tx
-                    val mac = acTop + (acBot - acTop) * ty
-
-                    val bTop = meanB[row0 + sx0] + (meanB[row0 + sx1] - meanB[row0 + sx0]) * tx
-                    val bBot = meanB[row1 + sx0] + (meanB[row1 + sx1] - meanB[row1 + sx0]) * tx
-                    val mb = bTop + (bBot - bTop) * ty
+                    val mar = meanAR[i00] * w00 + meanAR[i10] * w10 + meanAR[i01] * w01 + meanAR[i11] * w11
+                    val mag = meanAG[i00] * w00 + meanAG[i10] * w10 + meanAG[i01] * w01 + meanAG[i11] * w11
+                    val mab = meanAB[i00] * w00 + meanAB[i10] * w10 + meanAB[i01] * w01 + meanAB[i11] * w11
+                    val mb0 = meanB[i00] * w00 + meanB[i10] * w10 + meanB[i01] * w01 + meanB[i11] * w11
 
                     val px0 = px[pRow + x]
-                    val r8 = (px0 shr 16) and 0xff
-                    val g8 = (px0 shr 8) and 0xff
-                    val b8 = px0 and 0xff
-                    val lum = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
-                    val chr = 0.5f + 0.5f * (r8 - b8) * INV255
-                    val rawQ = (mal * lum + mac * chr + mb).coerceIn(0f, 1f)
-                    val q = Scene.smoothstep(0.14f, 0.90f, rawQ)
+                    val rf = ((px0 shr 16) and 0xff) * INV255
+                    val gf = ((px0 shr 8) and 0xff) * INV255
+                    val bf = (px0 and 0xff) * INV255
+                    val rawQ = (mar * rf + mag * gf + mab * bf + mb0).coerceIn(0f, 1f)
+                    // Gentle feather preserves natural 1–2 px optical anti-aliasing along arms
+                    // and hat brims (avoiding a dark pen outline) while keeping background clean.
+                    val q = Scene.smoothstep(lo, hi, rawQ)
                     out[pRow + x] = (q * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()
                 }
             }

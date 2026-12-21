@@ -4,46 +4,28 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.vintagecam.filter.DepthMap
-import org.tensorflow.lite.Interpreter
-import java.io.FileInputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.MappedByteBuffer
-import java.nio.channels.FileChannel
 
 /**
  * Estimates a 3D relative inverse-depth map (`1` = closest, `0` = farthest) using the bundled
- * MiDaS v2.1 small fp16 LiteRT model (`midas_small_256_fp16.tflite`) and refines its edges
+ * MiDaS v2.1 small fp16 LiteRT model (`midas_small_256_fp16.tflite`) on **LiteRT 2.5.0
+ * `CompiledModel`** (GPU FP16 with automatic XNNPACK CPU fallback + caching) and refines its edges
  * against the input image luminance via [DepthMap.refineWithGuide].
  */
 class DepthFinder(context: Context) {
 
     private val appContext = context.applicationContext
-    private var interpreter: Interpreter? = null
+    private var runner: LiteRtRunner? = null
     private var closed = false
     private val pixels = IntArray(INPUT_SIZE * INPUT_SIZE)
     private val luma = FloatArray(INPUT_SIZE * INPUT_SIZE)
+    private val inputFloats = FloatArray(INPUT_SIZE * INPUT_SIZE * 3)
     private val raw = FloatArray(INPUT_SIZE * INPUT_SIZE)
-    private val inputBuf: ByteBuffer =
-        ByteBuffer.allocateDirect(4 * INPUT_SIZE * INPUT_SIZE * 3).order(ByteOrder.nativeOrder())
-    private val outputBuf: ByteBuffer =
-        ByteBuffer.allocateDirect(4 * INPUT_SIZE * INPUT_SIZE).order(ByteOrder.nativeOrder())
 
     @Synchronized
-    private fun engine(): Interpreter {
-        interpreter?.let { return it }
+    private fun engine(): LiteRtRunner {
+        runner?.let { return it }
         check(!closed) { "DepthFinder is closed" }
-        val model = loadModelBuffer()
-        val opts = Interpreter.Options().apply { setNumThreads(4) }
-        return Interpreter(model, opts).also { interpreter = it }
-    }
-
-    private fun loadModelBuffer(): MappedByteBuffer {
-        appContext.assets.openFd(MODEL_ASSET).use { afd ->
-            FileInputStream(afd.fileDescriptor).use { fis ->
-                return fis.channel.map(FileChannel.MapMode.READ_ONLY, afd.startOffset, afd.declaredLength)
-            }
-        }
+        return LiteRtRunner.create(appContext, MODEL_ASSET, TAG, numThreads = 4).also { runner = it }
     }
 
     /**
@@ -60,34 +42,30 @@ class DepthFinder(context: Context) {
             if (small !== bitmap) small.recycle()
         }
 
-        inputBuf.rewind()
-        val floats = inputBuf.asFloatBuffer()
+        var o = 0
         for (i in pixels.indices) {
             val c = pixels[i]
             val r = ((c shr 16) and 0xff) * INV255
             val g = ((c shr 8) and 0xff) * INV255
             val b = (c and 0xff) * INV255
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
-            floats.put((r - MEAN_R) / STD_R)
-            floats.put((g - MEAN_G) / STD_G)
-            floats.put((b - MEAN_B) / STD_B)
+            inputFloats[o++] = (r - MEAN_R) / STD_R
+            inputFloats[o++] = (g - MEAN_G) / STD_G
+            inputFloats[o++] = (b - MEAN_B) / STD_B
         }
-        inputBuf.rewind()
-        outputBuf.rewind()
-        engine().run(inputBuf, outputBuf)
-        outputBuf.rewind()
-        outputBuf.asFloatBuffer().get(raw)
+        val eng = engine()
+        eng.run(inputFloats, raw)
 
         val norm = DepthMap.normalizeRobust(raw)
         DepthMap.refineWithGuide(norm, luma, INPUT_SIZE, INPUT_SIZE)
     }.onFailure { Log.w(TAG, "depth estimation failed", it) }.getOrNull()
 
-    /** Frees the interpreter; [find] returns null afterwards. */
+    /** Frees the compiled model and buffers; [find] returns null afterwards. */
     @Synchronized
     fun close() {
         closed = true
-        interpreter?.close()
-        interpreter = null
+        runner?.close()
+        runner = null
     }
 
     companion object {

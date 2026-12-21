@@ -58,16 +58,45 @@ object VintageEngine {
         val denoise = if (scene.relight > 0f || scene.skinLift > 0.15f) {
             ShadowDenoise.prepare(px, w, h, scene, parallel, big?.value)
         } else null
+        val isHighResMatte = scene.mask != null && max(scene.mask.w, scene.mask.h) >= 480
         val guidedTight = if (scene.mask != null && (scene.relight > 0f || scene.flash > 0f)) {
-            val dMap = if (scene.relight > 0f) scene.depth else null
-            GuidedFilter.refineToBytes(px, w, h, parallel) { u, v ->
-                val base = scene.mask.sample(u, v)
-                if (dMap != null) base * Scene.depthForegroundGate(dMap.sampleMaxNear(u, v), scene.subjectZ)
-                else base
+            if (isHighResMatte) {
+                // MODNet provides a crisp 512–768 px photographic alpha matte: only apply a
+                // tiny sub-pixel RGB snap so fingers, hair, hat brims, and armpit holes stay exact.
+                GuidedFilter.refineToBytes(
+                    px, w, h, parallel,
+                    radius = max(3, min(w, h) / 220),
+                    eps = 0.0005f,
+                    lo = 0.06f,
+                    hi = 0.92f,
+                ) { u, v -> scene.mask.sample(u, v) }
+            } else {
+                val dMap = if (scene.relight > 0f) scene.depth else null
+                GuidedFilter.refineToBytes(px, w, h, parallel) { u, v ->
+                    val base = scene.mask.sample(u, v)
+                    if (dMap != null && base > 0.03f) {
+                        val dz = dMap.sample(u, v)
+                        val edgeGate = Scene.depthForegroundGate(dz, scene.subjectZ)
+                        val certainty = Scene.smoothstep(0.50f, 0.85f, base)
+                        val uncertainGated = edgeGate + (1f - edgeGate) * certainty
+                        val farHole = Scene.smoothstep(
+                            max(0f, scene.subjectZ - 0.44f),
+                            max(0.02f, scene.subjectZ - 0.26f),
+                            dz,
+                        )
+                        base * uncertainGated * farHole
+                    } else base
+                }
             }
         } else null
+        val baseLuma = if (scene.relight > 0f && scene.relightSubj > 1.05f && min(w, h) >= 32) {
+            BaseLuma.build(px, w, h)
+        } else null
         forRows(h, parallel) { y0, y1 ->
-            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise, guidedTight) else colorPass(px, w, y0, y1, look)
+            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise, guidedTight, baseLuma) else colorPass(px, w, y0, y1, look)
+        }
+        if (scene.relight > 0.01f && scene.relightSubj > 1.15f && min(w, h) >= 32) {
+            FlashClarity.apply(px, w, h, scene, guidedTight, parallel)
         }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
@@ -131,7 +160,7 @@ object VintageEngine {
      */
     private fun adaptiveColorPass(
         px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene,
-        denoise: ShadowDenoise?, guidedTight: ByteArray?,
+        denoise: ShadowDenoise?, guidedTight: ByteArray?, baseLuma: BaseLuma.Map? = null,
     ) {
         if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
             shoulderColorPass(px, w, y0, y1, look, s)
@@ -140,6 +169,7 @@ object VintageEngine {
         val t = look.intensity
         val lut = look.preset.grade
         val tmp = FloatArray(3)
+        val shadeTmp = FloatArray(2)
         val longSide = max(w, h).toFloat()
         val invLong = 1f / longSide
         val sx = s.subjectX * w * invLong
@@ -189,25 +219,35 @@ object VintageEngine {
                     bell = Scene.relightBell(pxx, py, sx, sy, s.subjectR)
                     val lumaIn = (0.299f * r8 + 0.587f * g8 + 0.114f * b8) * INV255
                     val dz = s.depth?.sample(u, v) ?: -1f
-                    val wRelight = Scene.relightWeight3D(
+                    val isHighRes = mask != null && max(mask.w, mask.h) >= 480
+                    val wRelight = if (isHighRes && tightAt >= 0f) tightAt
+                    else Scene.relightWeight3D(
                         bell, lumaIn, tightAt, mask?.near(u, v) ?: -1f,
                         dz, s.subjectZ, skyGuard, skyBlend,
                     )
                     var gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
                     if (dz >= 0f && wRelight > 0.01f) {
-                        val zRel = (dz - s.subjectZ).coerceIn(-0.22f, 0.22f)
-                        gain *= 1f + 0.32f * zRel * wRelight
+                        val zRel = (dz - s.subjectZ).coerceIn(-0.24f, 0.24f)
+                        gain *= 1f + 0.14f * zRel * wRelight
                     }
+                    var ndotl = -1f
+                    var spec = 0f
+                    if (s.depth != null && wRelight > 0.01f) {
+                        s.depth.shading(u, v, s.subjectX, s.subjectY, shadeTmp)
+                        ndotl = shadeTmp[0]
+                        spec = shadeTmp[1] * Scene.skin(r8 * INV255, g8 * INV255, b8 * INV255)
+                    }
+                    val lBase = baseLuma?.sample(x, y) ?: -1f
                     if (denoise != null && gain > 1.05f) {
                         denoise.sample(x, y, gain, tmp)
                         Scene.relightPixel(
                             Scene.toLinear(tmp[0]), Scene.toLinear(tmp[1]), Scene.toLinear(tmp[2]),
-                            gain, veil, wRelight, roll, tmp, lumaIn = lumaIn,
+                            gain, veil, wRelight, roll, tmp, spec = spec, lumaIn = lumaIn, ndotl = ndotl, lBase = lBase,
                         )
                     } else {
                         Scene.relightPixel(
                             Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
-                            gain, veil, wRelight, roll, tmp, lumaIn = lumaIn,
+                            gain, veil, wRelight, roll, tmp, spec = spec, lumaIn = lumaIn, ndotl = ndotl, lBase = lBase,
                         )
                     }
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
@@ -700,6 +740,193 @@ object VintageEngine {
     }
 
     /** Glow map: thresholded highlights, downscaled and blurred, sampled back with bilinear filtering. */
+    /**
+     * Halo-free luminance-only local contrast (Clarity + fine micro-detail) applied strictly to
+     * flash-lit subject pixels ([Presets.FLASH_PLUS]).
+     *
+     * Lifting shadowed clothing and skin reduces perceived local contrast; restoring mid-frequency
+     * folds/weave (`rMid`) and subtle fine texture (`rFine`, spared on smooth skin) brings back
+     * the signature crisp bite of direct Xenon flash without silhouette halos or colour shifts.
+     */
+    /**
+     * Fast edge-preserving linear base luminance map (self-guided filter on a ~4× downsampled grid)
+     * for Base-Detail Adaptive Fill-Flash. Flattens subtle fabric folds (~15% contrast) so bright
+     * lit and folded pixels share the same moderate gain, while keeping sharp boundaries (e.g.
+     * dark skin against white shorts) crisp without halos.
+     */
+    internal object BaseLuma {
+        class Map(
+            private val sw: Int, private val sh: Int,
+            private val scaleX: Float, private val scaleY: Float,
+            private val data: FloatArray,
+        ) {
+            fun sample(x: Int, y: Int): Float {
+                val fx = ((x + 0.5f) * scaleX - 0.5f).coerceIn(0f, sw - 1f)
+                val fy = ((y + 0.5f) * scaleY - 0.5f).coerceIn(0f, sh - 1f)
+                val x0 = fx.toInt(); val y0 = fy.toInt()
+                val x1 = min(x0 + 1, sw - 1); val y1 = min(y0 + 1, sh - 1)
+                val tx = fx - x0; val ty = fy - y0
+                val top = data[y0 * sw + x0] + (data[y0 * sw + x1] - data[y0 * sw + x0]) * tx
+                val bot = data[y1 * sw + x0] + (data[y1 * sw + x1] - data[y1 * sw + x0]) * tx
+                return top + (bot - top) * ty
+            }
+        }
+
+        fun build(px: IntArray, w: Int, h: Int): Map {
+            val ds = max(1, min(w, h) / 160)
+            val sw = max(8, (w + ds - 1) / ds)
+            val sh = max(8, (h + ds - 1) / ds)
+            val n = sw * sh
+            val src = FloatArray(n)
+            val src2 = FloatArray(n)
+            for (sy in 0 until sh) {
+                val y0 = sy * ds; val y1 = min(y0 + ds, h)
+                for (sx in 0 until sw) {
+                    val x0 = sx * ds; val x1 = min(x0 + ds, w)
+                    var acc = 0f; var cnt = 0
+                    for (yy in y0 until y1) {
+                        val row = yy * w
+                        for (xx in x0 until x1) {
+                            val c = px[row + xx]
+                            val m = max((c shr 16) and 0xff, max((c shr 8) and 0xff, c and 0xff))
+                            acc += Scene.toLinear8(m)
+                            cnt++
+                        }
+                    }
+                    val v = acc / max(1, cnt)
+                    val i = sy * sw + sx
+                    src[i] = v
+                    src2[i] = v * v
+                }
+            }
+            val r = max(3, min(sw, sh) / 18)
+            val eps = 0.06f
+            val tmp = FloatArray(n)
+            val meanI = boxMean1(src, sw, sh, r, tmp)
+            val meanII = boxMean1(src2, sw, sh, r, tmp)
+            val a = FloatArray(n)
+            val b = FloatArray(n)
+            for (i in 0 until n) {
+                val v = max(0f, meanII[i] - meanI[i] * meanI[i])
+                val ai = v / (v + eps)
+                a[i] = ai
+                b[i] = meanI[i] * (1f - ai)
+            }
+            val meanA = boxMean1(a, sw, sh, r, tmp)
+            val meanB = boxMean1(b, sw, sh, r, tmp)
+            val out = FloatArray(n)
+            for (i in 0 until n) out[i] = (meanA[i] * src[i] + meanB[i]).coerceIn(0f, 1f)
+            return Map(sw, sh, sw.toFloat() / w, sh.toFloat() / h, out)
+        }
+
+        private fun boxMean1(src: FloatArray, w: Int, h: Int, r: Int, tmp: FloatArray): FloatArray {
+            val out = FloatArray(w * h)
+            val inv = 1f / (2 * r + 1)
+            for (y in 0 until h) {
+                val row = y * w
+                var acc = 0f
+                for (k in -r..r) acc += src[row + k.coerceIn(0, w - 1)]
+                for (x in 0 until w) {
+                    tmp[row + x] = acc * inv
+                    acc += src[row + min(x + r + 1, w - 1)] - src[row + max(x - r, 0)]
+                }
+            }
+            for (x in 0 until w) {
+                var acc = 0f
+                for (k in -r..r) acc += tmp[k.coerceIn(0, h - 1) * w + x]
+                for (y in 0 until h) {
+                    out[y * w + x] = acc * inv
+                    acc += tmp[min(y + r + 1, h - 1) * w + x] - tmp[max(y - r, 0) * w + x]
+                }
+            }
+            return out
+        }
+    }
+
+    internal object FlashClarity {
+        fun apply(px: IntArray, w: Int, h: Int, s: Scene, guidedTight: ByteArray?, parallel: Boolean) {
+            val strength = Scene.smoothstep(1.15f, 3.0f, s.relightSubj) * s.relight
+            if (strength <= 0.01f) return
+            val kMid = 0.42f * strength
+            val kFine = 0.22f * strength
+            val n = w * h
+            val luma = FloatArray(n)
+            forRows(h, parallel) { y0, y1 ->
+                for (i in y0 * w until y1 * w) {
+                    val c = px[i]
+                    luma[i] = (0.299f * ((c shr 16) and 0xff) + 0.587f * ((c shr 8) and 0xff) + 0.114f * (c and 0xff)) * INV255
+                }
+            }
+            val tmp = FloatArray(n)
+            val rMid = max(4, min(w, h) / 110)
+            val rFine = max(1, min(w, h) / 600)
+            val yMid = boxMean(luma, w, h, rMid, tmp)
+            val yFine = boxMean(luma, w, h, rFine, tmp)
+
+            val longSide = max(w, h).toFloat()
+            val invLong = 1f / longSide
+            val sx = s.subjectX * w * invLong
+            val sy = s.subjectY * h * invLong
+            val mask = s.mask
+
+            forRows(h, parallel) { y0, y1 ->
+                for (y in y0 until y1) {
+                    val row = y * w
+                    val py = (y + 0.5f) * invLong
+                    val v = (y + 0.5f) / h
+                    for (x in 0 until w) {
+                        val i = row + x
+                        val wSubj = when {
+                            guidedTight != null -> (guidedTight[i].toInt() and 0xff) * INV255
+                            mask != null -> mask.sample((x + 0.5f) / w, v)
+                            else -> Scene.relightBell((x + 0.5f) * invLong, py, sx, sy, s.subjectR)
+                        }
+                        if (wSubj <= 0.05f) continue
+                        val yc = luma[i]
+                        if (yc <= 0.015f) continue
+                        val c = px[i]
+                        val r = ((c shr 16) and 0xff) * INV255
+                        val g = ((c shr 8) and 0xff) * INV255
+                        val b = (c and 0xff) * INV255
+
+                        val dMid = yc - yMid[i]
+                        val dFine = yc - yFine[i]
+                        val edgeSafe = 1f - Scene.smoothstep(0.08f, 0.22f, abs(dMid))
+                        val skin = Scene.skin(r, g, b)
+                        val fineSafe = 1f - 0.55f * skin
+                        val hlSafe = 1f - 0.35f * Scene.smoothstep(0.90f, 0.99f, yc)
+                        val boost = (dMid * kMid * edgeSafe + dFine * kFine * fineSafe) * wSubj * hlSafe
+                        val scale = ((yc + boost) / yc).coerceIn(0.78f, 1.32f)
+                        px[i] = pack(r * scale, g * scale, b * scale)
+                    }
+                }
+            }
+        }
+
+        private fun boxMean(src: FloatArray, w: Int, h: Int, r: Int, tmp: FloatArray): FloatArray {
+            val out = FloatArray(w * h)
+            val inv = 1f / (2 * r + 1)
+            for (y in 0 until h) {
+                val base = y * w
+                var acc = 0f
+                for (k in -r..r) acc += src[base + k.coerceIn(0, w - 1)]
+                for (x in 0 until w) {
+                    tmp[base + x] = acc * inv
+                    acc += src[base + min(x + r + 1, w - 1)] - src[base + max(x - r, 0)]
+                }
+            }
+            for (x in 0 until w) {
+                var acc = 0f
+                for (k in -r..r) acc += tmp[k.coerceIn(0, h - 1) * w + x]
+                for (y in 0 until h) {
+                    out[y * w + x] = acc * inv
+                    acc += tmp[min(y + r + 1, h - 1) * w + x] - tmp[max(y - r, 0) * w + x]
+                }
+            }
+            return out
+        }
+    }
+
     internal object Bloom {
         class Map(private val sw: Int, private val sh: Int, private val scaleX: Float, private val scaleY: Float, private val data: FloatArray) {
             /** Writes the glow colour at (x, y) into out[0..2]. Thread-safe: no shared state. */
