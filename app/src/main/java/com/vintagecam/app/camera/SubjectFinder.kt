@@ -124,8 +124,8 @@ class SubjectFinder(context: Context? = null) {
             mergeRoiMatte(pass1, pass2, bw, bh, rx, ry, rw, rh)
         } else pass1
 
-        val patched = if (allowRoi && hasLowerBodyInteriorDrop(result)) {
-            rescueLowerBodyWithMlKit(result, bitmap)
+        val patched = if (allowRoi && (hasLowerBodyInteriorDrop(result) || hasSmallEnclosedHole(result) || hasMidBodyShadowDrop(result))) {
+            rescueInteriorWithMlKit(result, bitmap)
         } else result
         val ms = (System.nanoTime() - t0) / 1_000_000L
         if (allowRoi) {
@@ -136,7 +136,7 @@ class SubjectFinder(context: Context? = null) {
 
     /**
      * Quick check (< 0.5 ms): returns true when MODNet has uncertain/dipped pixels in the lower
-     * body (y ≥ 68 %) that could be a clothing dropout (e.g. white shorts against dark bushes).
+     * body (y ≥ 68 %) that could be a clothing/bag dropout (e.g. white shorts or tote bags).
      */
     private fun hasLowerBodyInteriorDrop(m: SubjectMask): Boolean {
         val mw = m.w; val mh = m.h
@@ -154,16 +154,107 @@ class SubjectFinder(context: Context? = null) {
     }
 
     /**
-     * Fills MODNet dropouts inside lower-body clothing (e.g. white shorts at the bottom frame edge
-     * of Photo 1) using the strictly eroded core of ML Kit's segmentation mask.
-     *
-     * Safety rules guarantee sky, clouds, ocean, armpits, and waist-to-arm gaps are never touched:
-     * - Only active in the lower body (`y ≥ 0.72 * h`).
-     * - Requires ML Kit to be solidly inside the person (`erodedMl >= 0.90` over a ~3% radius).
-     * - Requires MODNet's local neighborhood to already contain solid person (`meanMod >= 0.45`).
-     * - Requires pixel chroma to be non-ocean/non-sky neutral/warm (skips blue water `b - r > 18`).
+     * Quick check (< 0.5 ms): returns true when MODNet has uncertain/dipped pixels in the mid-body
+     * (y in 45%..72%) — e.g. a shadow-fold dropout along a tank top or jacket edge.
      */
-    private fun rescueLowerBodyWithMlKit(modnetMask: SubjectMask, bitmap: Bitmap): SubjectMask {
+    private fun hasMidBodyShadowDrop(m: SubjectMask): Boolean {
+        val mw = m.w; val mh = m.h
+        val d = m.data
+        val y0 = (mh * 0.45f).toInt()
+        val y1 = (mh * 0.72f).toInt()
+        var dipped = 0
+        for (y in y0 until y1 step 2) {
+            val row = y * mw
+            for (x in 0 until mw step 2) {
+                val a = d[row + x]
+                if (a in 0.03f..0.85f) dipped++
+            }
+        }
+        return dipped >= 40
+    }
+
+    /**
+     * Quick check (< 1 ms): detects whether the mask contains any small or medium enclosed interior
+     * hole (e.g. a shadow-fold dropout inside a tank top or jacket).
+     */
+    private fun hasSmallEnclosedHole(m: SubjectMask): Boolean =
+        classifyEnclosedHoles(m, maxAreaFrac = ENCLOSED_HOLE_MED_MAX_FRAC)?.smallHoles?.isNotEmpty() == true
+
+    private class EnclosedHoles(
+        val smallHoles: List<IntArray>,
+        /** Pixels belonging to larger enclosed background gaps (e.g. arm-to-torso sea/sky gaps). */
+        val realGapPixels: BooleanArray,
+    )
+
+    /**
+     * Separates enclosed `alpha < 0.72` components (not touching the image border) into:
+     * - `smallHoles`: area in `4 .. (maxAreaFrac * w * h)` — candidate MODNet dropouts.
+     * - `realGapPixels`: larger enclosed background gaps — protected from Pass 2 lower-body fill.
+     */
+    private fun classifyEnclosedHoles(m: SubjectMask, maxAreaFrac: Float): EnclosedHoles? {
+        val w = m.w; val h = m.h
+        val n = w * h
+        if (n < 64) return null
+        val d = m.data
+        val maxArea = max(16, (n * maxAreaFrac).toInt())
+        val vis = BooleanArray(n)
+        val queue = IntArray(n)
+
+        // 1. Mark all background cells connected to the image border.
+        var head = 0; var tail = 0
+        for (x in 0 until w) {
+            if (d[x] < HOLE_ALPHA_THR && !vis[x]) { vis[x] = true; queue[tail++] = x }
+            val bi = (h - 1) * w + x
+            if (d[bi] < HOLE_ALPHA_THR && !vis[bi]) { vis[bi] = true; queue[tail++] = bi }
+        }
+        for (y in 0 until h) {
+            val li = y * w
+            if (d[li] < HOLE_ALPHA_THR && !vis[li]) { vis[li] = true; queue[tail++] = li }
+            val ri = li + w - 1
+            if (d[ri] < HOLE_ALPHA_THR && !vis[ri]) { vis[ri] = true; queue[tail++] = ri }
+        }
+        while (head < tail) {
+            val idx = queue[head++]
+            val x = idx % w; val y = idx / w
+            if (x > 0) { val ni = idx - 1; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[tail++] = ni } }
+            if (x < w - 1) { val ni = idx + 1; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[tail++] = ni } }
+            if (y > 0) { val ni = idx - w; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[tail++] = ni } }
+            if (y < h - 1) { val ni = idx + w; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[tail++] = ni } }
+        }
+
+        // 2. Collect enclosed components: small dropouts vs protected real background gaps.
+        val holes = ArrayList<IntArray>()
+        val realGap = BooleanArray(n)
+        for (i in 0 until n) {
+            if (d[i] >= HOLE_ALPHA_THR || vis[i]) continue
+            var cHead = 0; var cTail = 0
+            vis[i] = true
+            queue[cTail++] = i
+            while (cHead < cTail) {
+                val idx = queue[cHead++]
+                val x = idx % w; val y = idx / w
+                if (x > 0) { val ni = idx - 1; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[cTail++] = ni } }
+                if (x < w - 1) { val ni = idx + 1; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[cTail++] = ni } }
+                if (y > 0) { val ni = idx - w; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[cTail++] = ni } }
+                if (y < h - 1) { val ni = idx + w; if (d[ni] < HOLE_ALPHA_THR && !vis[ni]) { vis[ni] = true; queue[cTail++] = ni } }
+            }
+            if (cTail in 4..maxArea) {
+                holes.add(queue.copyOf(cTail))
+            } else if (cTail > maxArea) {
+                for (k in 0 until cTail) realGap[queue[k]] = true
+            }
+        }
+        return EnclosedHoles(holes, realGap)
+    }
+
+    /**
+     * Repairs two common MODNet failure modes using a single ML Kit Selfie Segmentation pass:
+     * 1. Tiny enclosed holes inside solid clothing/skin (e.g. a shadow fold on a tank top) where
+     *    ML Kit solidly agrees the region is person and pixel chroma is not sky/ocean blue.
+     * 2. Lower-body clothing/bag dropouts (y ≥ 0.72 * h, e.g. white shorts against dark bushes)
+     *    inside the eroded core of ML Kit's mask, strictly excluding real enclosed background gaps.
+     */
+    private fun rescueInteriorWithMlKit(modnetMask: SubjectMask, bitmap: Bitmap): SubjectMask {
         val mlMask = runCatching { findWithMlKit(bitmap) }.getOrNull() ?: return modnetMask
         val mw = modnetMask.w; val mh = modnetMask.h
         val src = modnetMask.data
@@ -187,14 +278,107 @@ class SubjectFinder(context: Context? = null) {
         if (smallBmp !== bitmap) smallBmp.recycle()
 
         val out = src.copyOf()
-        val yStart = (mh * 0.72f).toInt()
-        var rescued = 0
+        var holeFilled = 0
+        var medHoleFilled = 0
+        var torsoRescued = 0
+        var lowerRescued = 0
         var unrescuedMlHigh = 0
+
+        val smallMaxArea = max(16, (mw * mh * ENCLOSED_HOLE_MAX_FRAC).toInt())
+        val classified = classifyEnclosedHoles(modnetMask, maxAreaFrac = ENCLOSED_HOLE_MED_MAX_FRAC)
+        if (classified != null) {
+            for (comp in classified.smallHoles) {
+                val isMed = comp.size > smallMaxArea
+                var sumMl = 0f
+                var minMl = 1f
+                var skyOcean = 0
+                for (idx in comp) {
+                    val mlc = smallMl[idx]
+                    sumMl += mlc
+                    if (mlc < minMl) minMl = mlc
+                    val c = px[idx]
+                    val rr = (c shr 16) and 0xff
+                    val bb = c and 0xff
+                    val gg = (c shr 8) and 0xff
+                    val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
+                    val blueSat = (bb - rr).toFloat() / maxC
+                    if (bb - rr > 28 && blueSat > 0.25f) skyOcean++
+                }
+                val meanMl = sumMl / comp.size
+                val reqMean = if (isMed) 0.90f else 0.85f
+                val reqMin = if (isMed) 0.72f else 0.65f
+                val maxSky = if (isMed) comp.size / 6 else comp.size / 4
+                if (meanMl >= reqMean && minMl >= reqMin && skyOcean < maxSky) {
+                    // Fill the entire verified hole component and its 2-px soft border smoothly.
+                    for (idx in comp) {
+                        val x = idx % mw; val y = idx / mw
+                        if (out[idx] < 0.99f) {
+                            out[idx] = 0.99f
+                            if (isMed) medHoleFilled++ else holeFilled++
+                        }
+                        for (dy in -2..2) {
+                            val yy = y + dy
+                            if (yy < 0 || yy >= mh) continue
+                            val row = yy * mw
+                            for (dx in -2..2) {
+                                val xx = x + dx
+                                if (xx < 0 || xx >= mw) continue
+                                val ni = row + xx
+                                if (out[ni] < 0.98f && smallMl[ni] >= 0.78f) {
+                                    out[ni] = 0.99f
+                                    if (isMed) medHoleFilled++ else holeFilled++
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val realGaps = classified?.realGapPixels
+        // Pass 1b: mid-body shadow-fold dropout rescue (e.g. tank top side crease connected by a thin
+        // neck to the outer border at high resolution). Strictly requires eroded ML Kit core + high
+        // surrounding MODNet torso mass + non-sky/non-ocean color, excluding real background gaps.
+        val yMidStart = (mh * 0.45f).toInt()
+        val yMidEnd = (mh * 0.72f).toInt()
+        val rMidMod = max(14, min(mw, mh) / 14)
+        val modMidMean = boxMean(src, mw, mh, rMidMod)
+        for (y in yMidStart until yMidEnd) {
+            val row = y * mw
+            for (x in 0 until mw) {
+                val i = row + x
+                val a = out[i]
+                if (a >= 0.96f) continue
+                if (realGaps != null && realGaps[i]) continue
+                val mlc = smallMl[i]
+                val mlm = mlMean[i]
+                val mm = modMidMean[i]
+                if (mlc < 0.86f || mlm < 0.82f || mm < 0.50f) continue
+                val c = px[i]
+                val rr = (c shr 16) and 0xff
+                val gg = (c shr 8) and 0xff
+                val bb = c and 0xff
+                val luma = (rr * 3 + gg * 6 + bb) / 10
+                val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
+                val blueSat = (bb - rr).toFloat() / maxC
+                if (luma < 45 || (bb - rr > 28 && blueSat > 0.25f)) continue
+                val wFuse = ((mlc - 0.78f) / 0.14f).coerceIn(0f, 1f)
+                val target = a + (0.99f - a) * wFuse
+                if (target > a) {
+                    out[i] = target
+                    torsoRescued++
+                }
+            }
+        }
+
+        // Pass 2: lower-body clothing dropout rescue (y ≥ 0.72 * h); inside larger enclosed regions,
+        // only rescue bright neutral fabric (white shorts/pants), never dark/blue ocean or bush gaps.
+        val yStart = (mh * 0.72f).toInt()
         for (y in yStart until mh) {
             val row = y * mw
             for (x in 0 until mw) {
                 val i = row + x
-                val a = src[i]
+                val a = out[i]
                 if (a >= 0.96f) continue
                 val mm = modMean[i]
                 val mlc = smallMl[i]
@@ -210,6 +394,7 @@ class SubjectFinder(context: Context? = null) {
                 val luma = (rr * 3 + gg * 6 + bb) / 10
                 val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
                 val blueSat = (bb - rr).toFloat() / maxC
+                if (realGaps != null && realGaps[i] && (luma < 115 || bb - rr > 22 || blueSat > 0.20f)) continue
                 // Allow cool twilight-shaded white clothing (b - r ~ 19..26, blueSat ~ 0.18) while
                 // blocking dark bushes/backgrounds (luma < 55) and blue ocean/sky (b - r > 32).
                 if (luma < 55 || bb - rr > 32 || blueSat > 0.28f) continue
@@ -217,11 +402,14 @@ class SubjectFinder(context: Context? = null) {
                 val target = a + (0.99f - a) * wFuse
                 if (target > a) {
                     out[i] = target
-                    rescued++
+                    lowerRescued++
                 }
             }
         }
-        Log.i(TAG, "MODNet lower-body rescue: $rescued cells (skippedMlHigh=$unrescuedMlHigh)")
+        Log.i(
+            TAG,
+            "MODNet interior rescue: holes=$holeFilled medHoles=$medHoleFilled torso=$torsoRescued lower=$lowerRescued (skippedMlHigh=$unrescuedMlHigh)",
+        )
         return SubjectMask(mw, mh, out)
     }
 
@@ -462,6 +650,9 @@ class SubjectFinder(context: Context? = null) {
         private const val MODNET_SIZE = 512
         private const val INPUT_SIDE = 384
         private const val TIMEOUT_S = 12L
+        private const val HOLE_ALPHA_THR = 0.72f
+        private const val ENCLOSED_HOLE_MAX_FRAC = 0.0012f
+        private const val ENCLOSED_HOLE_MED_MAX_FRAC = 0.0045f
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {

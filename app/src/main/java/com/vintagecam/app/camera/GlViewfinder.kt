@@ -129,6 +129,7 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
     /** Clears the live person mask so the shader falls back to the centred stand-in bell. */
     fun clearPersonMask() {
         queueEvent { renderer.clearPersonMask() }
+        requestRender()
     }
 
     /** Called on the main thread if OpenGL setup fails, with a message for the user. */
@@ -243,7 +244,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
         private var maskCurIdx = 0
         private var maskW = 0
         private var maskH = 0
+        private var maskAspect = 0f
         private var hasMask = false
+        private var maskPrevValid = false
+        private var maskUploadedAt = 0L
         private var maskBuf: ByteBuffer? = null
 
         // Tone reference: the raw camera frame, small, read back a few times a second.
@@ -290,7 +294,10 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 maskCurIdx = 0
                 maskW = 0
                 maskH = 0
+                maskAspect = 0f
                 hasMask = false
+                maskPrevValid = false
+                maskUploadedAt = 0L
                 refTex[0] = 0
                 refFbo[0] = 0
                 refW = 0
@@ -359,6 +366,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
             current?.let { it.superseded = true; maybeRelease(it) }
             current = cs
+            // Never carry a silhouette from the previous camera stream into the new one.
+            clearPersonMask()
 
             request.setTransformationInfoListener(mainExecutor) { info ->
                 cs.cameraTransform = info.hasCameraTransform()
@@ -383,6 +392,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             buf.put(data, 0, need)
             buf.rewind()
 
+            // Use texture unit 6 explicitly so we never disturb active camera/LUT/stamp bindings.
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 1)
             if (maskTex[0] == 0) {
                 GLES20.glGenTextures(2, maskTex, 0)
@@ -391,18 +402,28 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                     setLinearClamp(GLES20.GL_TEXTURE_2D)
                 }
             }
-            if (w != maskW || h != maskH) {
+            if (w != maskW || h != maskH || !hasMask || !maskPrevValid) {
+                // First upload after clear/switch/resize: seed both ping-pong textures identically
+                // so a stale mask from before the reset can never ghost back as `prev`.
                 for (i in 0 until 2) {
                     GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex[i])
-                    GLES20.glTexImage2D(
-                        GLES20.GL_TEXTURE_2D, 0, GLES30.GL_R8, w, h, 0,
-                        GLES30.GL_RED, GLES20.GL_UNSIGNED_BYTE, buf,
-                    )
+                    if (w != maskW || h != maskH) {
+                        GLES20.glTexImage2D(
+                            GLES20.GL_TEXTURE_2D, 0, GLES30.GL_R8, w, h, 0,
+                            GLES30.GL_RED, GLES20.GL_UNSIGNED_BYTE, buf,
+                        )
+                    } else {
+                        GLES20.glTexSubImage2D(
+                            GLES20.GL_TEXTURE_2D, 0, 0, 0, w, h,
+                            GLES30.GL_RED, GLES20.GL_UNSIGNED_BYTE, buf,
+                        )
+                    }
                     buf.rewind()
                 }
                 maskW = w
                 maskH = h
                 maskCurIdx = 0
+                maskPrevValid = true
             } else {
                 // Ping-pong: write incoming mask into the inactive texture so prev stays intact.
                 val nextIdx = 1 - maskCurIdx
@@ -414,11 +435,15 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 maskCurIdx = nextIdx
             }
             GLES20.glPixelStorei(GLES20.GL_UNPACK_ALIGNMENT, 4)
+            maskAspect = w.toFloat() / h
+            maskUploadedAt = android.os.SystemClock.uptimeMillis()
             hasMask = true
         }
 
         fun clearPersonMask() {
             hasMask = false
+            maskPrevValid = false
+            maskUploadedAt = 0L
         }
 
         private fun maybeRelease(cs: CamSurface) {
@@ -605,8 +630,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 GLES20.glGenTextures(1, refTex, 0)
                 GLES20.glGenFramebuffers(1, refFbo, 0)
             }
-            // a unit no sampler reads (as the snapshot target)
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+            // Use unused unit 8 so unit 6 (uMaskCur) is never clobbered by refTex setup.
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE8)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, refTex[0])
             GLES20.glTexImage2D(
                 GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
@@ -631,8 +656,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 GLES20.glGenTextures(1, snapTex, 0)
                 GLES20.glGenFramebuffers(1, snapFbo, 0)
             }
-            // A unit no sampler reads: units 0–5 still hold the picture pass's textures.
-            GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
+            // Use unused unit 8 so unit 6 (uMaskCur) stays intact for readSnapshot().
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE8)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, snapTex[0])
             GLES20.glTexImage2D(
                 GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
@@ -656,8 +681,8 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             val lk = if (original) look.original() else look
             val p = lk.preset
             val sc = if (original) Scene.NONE else scene
-            // the preset's whole colour pipeline (or an imported LUT), baked into one 3D LUT
-            val lut = p.grade
+            // the preset's colour pipeline (scene-adaptive LUT when active, e.g. Superia 400)
+            val lut = sc.gradeLut ?: p.grade
             if (uploadedLut !== lut) {
                 uploadLut(lut)
                 uploadedLut = lut
@@ -736,18 +761,38 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE3)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, stampTex)
             GLES20.glUniform1i(u("uStamp"), 3)
-            val useMask = hasMask && maskTex[0] != 0 && !original
+            val nowMs = android.os.SystemClock.uptimeMillis()
+            val maskAge = if (maskUploadedAt > 0L) (nowMs - maskUploadedAt).coerceAtLeast(0L) else MASK_MAX_AGE_MS
+            val maskWeight = when {
+                !hasMask || maskTex[0] == 0 || original -> 0f
+                maskAge <= MASK_STALE_START_MS -> 1f
+                maskAge >= MASK_MAX_AGE_MS -> 0f
+                else -> 1f - (maskAge - MASK_STALE_START_MS).toFloat() / (MASK_MAX_AGE_MS - MASK_STALE_START_MS)
+            }
+            val useMask = maskWeight > 0.01f
+            val timeAlpha = if (maskPrevValid) {
+                (MASK_TEMPORAL_ALPHA + (1f - MASK_TEMPORAL_ALPHA) * (maskAge.toFloat() / MASK_BLEND_MS))
+                    .coerceIn(MASK_TEMPORAL_ALPHA, 1f)
+            } else 1f
+            val maskSx = if (maskAspect > 0f && maskAspect > viewAspect) viewAspect / maskAspect else if (maskAspect > 0f) 1f else sx
+            val maskSy = if (maskAspect > 0f && maskAspect <= viewAspect) maskAspect / viewAspect else if (maskAspect > 0f) 1f else sy
             if (useMask) {
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE6)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex[maskCurIdx])
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE7)
                 GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, maskTex[1 - maskCurIdx])
+                // Keep driving frames briefly until the temporal blend settles to `cur` (1.0)
+                // or a stale mask finishes fading out.
+                if (maskAge < MASK_BLEND_MS || maskAge in MASK_STALE_START_MS..MASK_MAX_AGE_MS) {
+                    requestRender()
+                }
             }
             GLES20.glUniform1i(u("uMaskCur"), 6)
             GLES20.glUniform1i(u("uMaskPrev"), 7)
             GLES20.glUniform1i(u("uHasMask"), if (useMask) 1 else 0)
-            GLES20.glUniform1f(u("uMaskAlpha"), MASK_TEMPORAL_ALPHA)
-            GLES20.glUniform2f(u("uMaskScale"), sx, sy)
+            GLES20.glUniform1f(u("uMaskAlpha"), timeAlpha)
+            GLES20.glUniform1f(u("uMaskWeight"), maskWeight)
+            GLES20.glUniform2f(u("uMaskScale"), maskSx, maskSy)
 
             GLES20.glUniformMatrix4fv(u("uTexMatrix"), 1, false, texMatrix, 0)
             GLES20.glUniformMatrix4fv(u("uUvToTex"), 1, false, uvToTex, 0)
@@ -778,6 +823,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
                 u("uRelight"), sc.relight, sc.relightSubj, sc.relightBg, sc.relightHot,
             )
             GLES20.glUniform3f(u("uRelightExtra"), sc.relightVeil, sc.relightRoll, sc.relightSkyGuard)
+            GLES20.glUniform2f(u("uRelightIntrinsic"), sc.relightFlashIrr, sc.relightAmbKeep)
+            GLES20.glUniform4f(u("uLightDir"), sc.lightDirX, sc.lightDirY, sc.lightAsym, sc.nightAmt)
+            GLES20.glUniform3f(u("uRelightTint"), sc.tintR, sc.tintG, sc.tintB)
+            val basePx = max(6f, min(viewW, viewH) * 0.04f)
+            val baseX = step(basePx / viewW, 0f)
+            val baseY = step(0f, basePx / viewH)
+            GLES20.glUniform2f(u("uBaseX"), baseX[0], baseX[1])
+            GLES20.glUniform2f(u("uBaseY"), baseY[0], baseY[1])
             GLES20.glUniform2f(u("uSkinEnhance"), sc.skinLift, sc.skinFresh)
             GLES20.glUniform3f(u("uSubject"), sc.subjectX, sc.subjectY, sc.subjectR)
             GLES20.glUniform2f(u("uMicroX"), microX[0], microX[1])
@@ -1017,8 +1070,14 @@ class GlViewfinder(context: Context) : GLSurfaceView(context) {
 
         /** Short side of the glow targets, as the CPU engine's glow map. */
         private const val GLOW_SHORT_SIDE = 160
-        /** Temporal smoothing factor for live MODNet mask: α * cur + (1 - α) * prev. */
-        private const val MASK_TEMPORAL_ALPHA = 0.65f
+        /** Starting blend factor for stationary mask smoothing; decays rapidly to 1.0 over [MASK_BLEND_MS]. */
+        private const val MASK_TEMPORAL_ALPHA = 0.72f
+        /** Time window after an upload before the mask fully settles onto `cur` (eliminates permanent ghost). */
+        private const val MASK_BLEND_MS = 90L
+        /** Age at which an unrefreshed mask begins fading smoothly away instead of sticking on screen. */
+        private const val MASK_STALE_START_MS = 320L
+        /** Age at which an unrefreshed mask is dropped completely. */
+        private const val MASK_MAX_AGE_MS = 650L
         /** Short side of the frost targets. */
         private const val FROST_SHORT_SIDE = 72
         /** Most glass panels frosted at once; the shader has the same limit. */
@@ -1152,6 +1211,11 @@ uniform float uShoulder;
 uniform vec3 uFlash;
 uniform vec4 uRelight;
 uniform vec3 uRelightExtra;
+uniform vec2 uRelightIntrinsic;
+uniform vec4 uLightDir;
+uniform vec3 uRelightTint;
+uniform vec2 uBaseX;
+uniform vec2 uBaseY;
 uniform vec2 uSkinEnhance;
 uniform vec3 uSubject;
 uniform vec2 uMicroX;
@@ -1166,6 +1230,7 @@ uniform sampler2D uMaskCur;
 uniform sampler2D uMaskPrev;
 uniform int uHasMask;
 uniform float uMaskAlpha;
+uniform float uMaskWeight;
 uniform vec2 uMaskScale;
 uniform vec2 uDownX;
 uniform vec2 uDownY;
@@ -1236,12 +1301,16 @@ float skinW(vec3 c) {
          * smoothstep(0.01, 0.025, d) * smoothstep(0.08, 0.22, c.r);
 }
 
-// Live MODNet person alpha matte with temporal smoothing: mask_final = a * cur + (1 - a) * prev.
+// Live MODNet person alpha matte with motion-gated, time-decaying smoothing:
+// moving silhouettes snap straight to `cur` so previous frames never leave ghost shadows.
 float maskAt(vec2 uv) {
     vec2 mUv = (uv - 0.5) * uMaskScale + 0.5;
+    if (mUv.x < 0.0 || mUv.x > 1.0 || mUv.y < 0.0 || mUv.y > 1.0) return 0.0;
     float cur = texture(uMaskCur, mUv).r;
     float prev = texture(uMaskPrev, mUv).r;
-    return mix(prev, cur, uMaskAlpha);
+    float motionSnap = smoothstep(0.06, 0.22, abs(cur - prev));
+    float a = mix(uMaskAlpha, 1.0, motionSnap);
+    return mix(prev, cur, a);
 }
 
 // The flash's light map at uv (Scene.light): follows the live MODNet mask when available, or
@@ -1254,7 +1323,7 @@ float lightAt(vec3 c, vec2 uv) {
     // no plateau, so no visible edge
     float d = length(p - s) / (uSubject.z * 1.5);
     float bell = exp(-0.5 * d * d);
-    float n = uHasMask != 0 ? max(maskAt(uv), bell * 0.25) : bell;
+    float n = uHasMask != 0 ? mix(bell, max(maskAt(uv), bell * 0.25), uMaskWeight) : bell;
     float l = luma(c);
     float skyArea = smoothstep(0.45, 0.72, l);
     float hlFade = 1.0 - smoothstep(0.48, 0.74, l);
@@ -1262,8 +1331,9 @@ float lightAt(vec3 c, vec2 uv) {
     return mix(bg, 1.0 + uFlash.x * hlFade, n * (1.0 - 0.65 * skyArea)) * (1.0 + uFlash.z * bell * hlFade);
 }
 
-// Linear-light flash relighting for FLASH+ (Scene.relightBell / relightWeight / relightGain).
-// Uses the live MODNet alpha matte (temporally smoothed) when available for razor-clean edges.
+// Lightweight preview fallback for FLASH+: skips heavy per-pixel 8-tap BaseLuma and 4-tap
+// specular fetches so live framing stays smooth and cool. Full MODNet + 3D depth + linear
+// physical relighting + specular + halation run exclusively on Capture and Import.
 vec3 relightAt(vec3 c, vec2 uv) {
     float ls = max(uViewSize.x, uViewSize.y);
     vec2 p = uv * uViewSize / ls;
@@ -1274,52 +1344,29 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float d = length(dv) / (uSubject.z * 1.65);
     float bell = exp(-0.5 * d * d);
     float lumIn = luma(c);
-    float w = uHasMask != 0
-        ? maskAt(uv)
-        : bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, lumIn));
+    float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, lumIn));
     float bg = uRelight.z;
     float fg = uRelight.y * (0.96 + (0.04 + uRelight.w) * bell);
     float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
     vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
     float lMax = max(lin.r, max(lin.g, lin.b));
-    float shadowToeBoost = 1.0 + 0.14 * w * (1.0 - smoothstep(0.010, 0.055, lMax));
-    float rawEffGain = gain * shadowToeBoost;
-    // Edge-preserving local base luminance (5-tap bilateral) matching VintageEngine.BaseLuma
-    float lBase = lMax;
-    if (w > 0.01 && rawEffGain > 1.0) {
-        vec3 s0 = texture(uCam, vTex + uMicroX + uMicroY).rgb;
-        vec3 s1 = texture(uCam, vTex + uMicroX - uMicroY).rgb;
-        vec3 s2 = texture(uCam, vTex - uMicroX + uMicroY).rgb;
-        vec3 s3 = texture(uCam, vTex - uMicroX - uMicroY).rgb;
-        float m0 = pow(max(max(s0.r, max(s0.g, s0.b)), 1e-5), 2.2);
-        float m1 = pow(max(max(s1.r, max(s1.g, s1.b)), 1e-5), 2.2);
-        float m2 = pow(max(max(s2.r, max(s2.g, s2.b)), 1e-5), 2.2);
-        float m3 = pow(max(max(s3.r, max(s3.g, s3.b)), 1e-5), 2.2);
-        float invSig = 1.0 / 0.05;
-        float wt0 = exp(-(m0 - lMax) * (m0 - lMax) * invSig);
-        float wt1 = exp(-(m1 - lMax) * (m1 - lMax) * invSig);
-        float wt2 = exp(-(m2 - lMax) * (m2 - lMax) * invSig);
-        float wt3 = exp(-(m3 - lMax) * (m3 - lMax) * invSig);
-        lBase = (lMax + m0 * wt0 + m1 * wt1 + m2 * wt2 + m3 * wt3) / (1.0 + wt0 + wt1 + wt2 + wt3);
+    float effInGain = gain;
+    if (gain > 1.0 && w > 0.0) {
+        float sk = skinW(c);
+        float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.80 * sk);
+        float albedoLift = smoothstep(0.012 * darkScale, 0.082 * darkScale, lMax);
+        float rawLift = (gain - 1.0) * albedoLift;
+        float hlExcess = max(0.0, lMax - 0.14);
+        float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * rawLift));
+        effInGain = 1.0 + rawLift * hlTaper * w;
     }
-    float lDark = min(lMax, lBase);
-    float limbFill = 1.0 + 0.65 * w * (1.0 - smoothstep(0.018, 0.095, lDark)) * smoothstep(0.008, 0.022, lMax);
-    float rawGainEq = rawEffGain * limbFill;
-    float lAnchorRef = mix(lMax, lBase, smoothstep(0.08, 0.24, lMax));
-    float anchor = max(0.0, lAnchorRef - 0.05);
-    float anchorK = clamp(1.04 + 0.06 * uRelightExtra.y, 1.04, 1.12);
-    float anchored = rawGainEq / (1.0 + anchorK * (rawGainEq - 1.0) * anchor);
-    float effInGain = (rawGainEq > 1.0 && w > 0.0)
-        ? mix(rawGainEq, anchored, w)
-        : rawGainEq;
-    float flashDom = effInGain > 1.0 ? clamp((effInGain - 1.0) / (effInGain + 0.6), 0.0, 1.0) * w : 0.0;
-    vec3 outLin = lin * effInGain * vec3(1.0 - 0.004 * flashDom, 1.0 - 0.003 * flashDom, 1.0 + 0.022 * flashDom);
+    vec3 outLin = lin * effInGain;
     float topOut = max(outLin.r, max(outLin.g, outLin.b));
     float knee = 0.84;
     if (w > 0.01 && topOut > knee) {
-        float head = 0.96 - knee;
-        float d = topOut - knee;
-        float rolled = knee + (d * head) / (d + head);
+        float head = 0.990 - knee;
+        float dd = topOut - knee;
+        float rolled = knee + (dd * head) / (dd + head);
         outLin *= mix(topOut, rolled, w) / topOut;
     }
     return pow(max(outLin, vec3(1e-5)), vec3(1.0 / 2.2));
@@ -1344,11 +1391,11 @@ vec3 enhanceSkin(vec3 c, float personW) {
             float l = luma(c);
             float mid = 1.0 - smoothstep(0.58, 0.88, l);
             float w = sw * fresh * mid;
-            c.r += w * (0.045 * (1.0 - l) + 0.015);
-            c.g += w * (0.022 * (1.0 - l));
-            c.b += w * (0.006 * (1.0 - l) - 0.010 * l);
+            c.r += w * (0.046 * (1.0 - l) + 0.014);
+            c.g += w * (0.014 * (1.0 - l));
+            c.b += w * (0.016 * (1.0 - l) + 0.002);
             float l2 = luma(c);
-            c = mix(vec3(l2), c, 1.0 + 0.14 * w);
+            c = mix(vec3(l2), c, 1.0 + 0.12 * w);
         }
     }
     return c;
@@ -1361,7 +1408,15 @@ vec3 adapt(vec3 c, vec2 uv) {
     if (uSkinEnhance.x > 0.0 || uSkinEnhance.y > 0.0) {
         float pw = 1.0;
         if (uHasMask != 0) {
-            pw = maskAt(uv);
+            float fallbackPw = 1.0;
+            if (uSkinEnhance.x > 0.0) {
+                float ls = max(uViewSize.x, uViewSize.y);
+                vec2 p = uv * uViewSize / ls;
+                vec2 s = uSubject.xy * uViewSize / ls;
+                float d = length(p - s) / (uSubject.z * 1.5);
+                fallbackPw = exp(-0.5 * d * d);
+            }
+            pw = mix(fallbackPw, maskAt(uv), uMaskWeight);
         } else if (uSkinEnhance.x > 0.0) {
             float ls = max(uViewSize.x, uViewSize.y);
             vec2 p = uv * uViewSize / ls;
@@ -1480,39 +1535,6 @@ void main() {
             col.r += u3 * k;
             col.b += u4 * k;
             col.g -= (u3 + u4) * k * 0.4;
-        }
-    }
-
-    if (uRelight.x > 0.01 && uRelight.y > 1.15) {
-        // Mirror VintageEngine.FlashClarity: crisp luminance-only mid/fine contrast on the
-        // flash-lit subject, halo-guarded and spared lightly on smooth skin.
-        float wSubj = uHasMask != 0 ? maskAt(vUv) : 0.0;
-        if (wSubj > 0.05) {
-            float yc = luma(col);
-            if (yc > 0.015) {
-                vec3 bFine = 0.25 * (
-                    texture(uCam, vTex + uBlurX + uBlurY).rgb +
-                    texture(uCam, vTex + uBlurX - uBlurY).rgb +
-                    texture(uCam, vTex - uBlurX + uBlurY).rgb +
-                    texture(uCam, vTex - uBlurX - uBlurY).rgb
-                );
-                vec3 bMid = 0.25 * (
-                    texture(uCam, vTex + uMicroX + uMicroY).rgb +
-                    texture(uCam, vTex + uMicroX - uMicroY).rgb +
-                    texture(uCam, vTex - uMicroX + uMicroY).rgb +
-                    texture(uCam, vTex - uMicroX - uMicroY).rgb
-                );
-                float strength = smoothstep(1.15, 3.0, uRelight.y) * uRelight.x;
-                float yCam = max(0.015, luma(texture(uCam, vTex).rgb));
-                float dMid = yCam - luma(bMid);
-                float dFine = yCam - luma(bFine);
-                float edgeSafe = 1.0 - smoothstep(0.08, 0.22, abs(dMid));
-                float fineSafe = 1.0 - 0.55 * skinW(col);
-                float hlSafe = 1.0 - 0.35 * smoothstep(0.90, 0.99, yc);
-                float boost = (dMid * 0.42 * edgeSafe + dFine * 0.22 * fineSafe) * strength * wSubj * hlSafe;
-                float sc = clamp((yc + boost) / yc, 0.78, 1.32);
-                col *= sc;
-            }
         }
     }
 

@@ -29,6 +29,7 @@ internal class LiteRtRunner private constructor(
     private val assetName: String,
     private val tag: String,
     private val numThreads: Int,
+    private val preferFp32Gpu: Boolean = false,
 ) : AutoCloseable {
 
     private val worker = Executors.newSingleThreadExecutor { r ->
@@ -60,7 +61,8 @@ internal class LiteRtRunner private constructor(
             val gpuOk = runCatching {
                 val opts = CompiledModel.Options(Accelerator.GPU, Accelerator.CPU).apply {
                     gpuOptions = CompiledModel.GpuOptions(
-                        precision = CompiledModel.GpuOptions.Precision.FP16,
+                        precision = if (preferFp32Gpu) CompiledModel.GpuOptions.Precision.FP32
+                        else CompiledModel.GpuOptions.Precision.FP16,
                         backend = CompiledModel.GpuOptions.Backend.AUTOMATIC,
                         serializationDir = cacheDir.absolutePath,
                         modelCacheKey = assetName,
@@ -139,8 +141,14 @@ internal class LiteRtRunner private constructor(
     }
 
     companion object {
-        fun create(context: Context, assetName: String, tag: String, numThreads: Int = 4): LiteRtRunner =
-            LiteRtRunner(context, assetName, tag, numThreads).also { it.warmUp() }
+        fun create(
+            context: Context,
+            assetName: String,
+            tag: String,
+            numThreads: Int = 4,
+            preferFp32Gpu: Boolean = false,
+        ): LiteRtRunner =
+            LiteRtRunner(context, assetName, tag, numThreads, preferFp32Gpu).also { it.warmUp() }
 
         private fun isEmulator(): Boolean {
             val fp = Build.FINGERPRINT.lowercase()

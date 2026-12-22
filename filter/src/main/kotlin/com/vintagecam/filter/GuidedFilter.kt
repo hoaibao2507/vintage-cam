@@ -10,7 +10,7 @@ import kotlin.math.min
  * warm skin, tan straw hats, cyan shirts, green foliage, and blue ocean/sky at full resolution,
  * with smooth, blotch-free edges even on slim arms and curved silhouettes.
  */
-internal object GuidedFilter {
+object GuidedFilter {
     private const val INV255 = 1f / 255f
 
     /**

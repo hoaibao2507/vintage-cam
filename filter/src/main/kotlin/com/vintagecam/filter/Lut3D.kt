@@ -17,7 +17,10 @@ class Lut3D(
         require(data.size == size * size * size * 3) { "LUT data has wrong length" }
     }
 
-    /** Trilinear lookup of an RGB value (0..1); writes the result to out[0..2]. */
+    /**
+     * Tetrahedral lookup of an RGB value (0..1); writes the result to out[0..2].
+     * Reads 4 cube corners instead of 8 (faster and cleaner diagonal gradients on skin/sky).
+     */
     fun sample(r: Float, g: Float, b: Float, out: FloatArray) {
         val n1 = size - 1
         val fr = norm(r, 0) * n1
@@ -29,54 +32,67 @@ class Lut3D(
         val tr = fr - r0
         val tg = fg - g0
         val tb = fb - b0
-        for (c in 0 until 3) {
-            val c000 = at(r0, g0, b0, c); val c100 = at(r0 + 1, g0, b0, c)
-            val c010 = at(r0, g0 + 1, b0, c); val c110 = at(r0 + 1, g0 + 1, b0, c)
-            val c001 = at(r0, g0, b0 + 1, c); val c101 = at(r0 + 1, g0, b0 + 1, c)
-            val c011 = at(r0, g0 + 1, b0 + 1, c); val c111 = at(r0 + 1, g0 + 1, b0 + 1, c)
-            val x00 = c000 + (c100 - c000) * tr
-            val x10 = c010 + (c110 - c010) * tr
-            val x01 = c001 + (c101 - c001) * tr
-            val x11 = c011 + (c111 - c011) * tr
-            val y0 = x00 + (x10 - x00) * tg
-            val y1 = x01 + (x11 - x01) * tg
-            out[c] = y0 + (y1 - y0) * tb
-        }
+        val sg = size * 3
+        val sb = size * size * 3
+        val i000 = (b0 * size + g0) * sg + r0 * 3
+        sampleTetra(i000, sg, sb, tr, tg, tb, out)
     }
 
     /**
-     * Same result as [sample] for an input that is an 8-bit level (level / 255), but the grid cell
-     * and the fraction of every level are looked up in tables instead of recomputed per pixel. A
-     * photo is millions of 8-bit samples, so this is the hot path of the CPU engine.
+     * Same result as [sample] for an input that is an 8-bit level (level / 255), using precomputed
+     * axis offsets and fractional coordinates (hot path of the CPU engine).
      */
     fun sample8(r: Int, g: Int, b: Int, out: FloatArray) {
         val ax = axes
         val ar = ax[0]; val ag = ax[1]; val ab = ax[2]
-        val tr = ar.frac[r]; val tg = ag.frac[g]; val tb = ab.frac[b]
-        val d = data
         val i000 = ar.off[r] + ag.off[g] + ab.off[b]
         val sg = size * 3
         val sb = size * size * 3
-        val i100 = i000 + 3
-        val i010 = i000 + sg
-        val i110 = i010 + 3
-        val i001 = i000 + sb
-        val i101 = i001 + 3
-        val i011 = i001 + sg
-        val i111 = i011 + 3
-        for (c in 0 until 3) {
-            val c000 = d[i000 + c]; val c100 = d[i100 + c]
-            val c010 = d[i010 + c]; val c110 = d[i110 + c]
-            val c001 = d[i001 + c]; val c101 = d[i101 + c]
-            val c011 = d[i011 + c]; val c111 = d[i111 + c]
-            val x00 = c000 + (c100 - c000) * tr
-            val x10 = c010 + (c110 - c010) * tr
-            val x01 = c001 + (c101 - c001) * tr
-            val x11 = c011 + (c111 - c011) * tr
-            val y0 = x00 + (x10 - x00) * tg
-            val y1 = x01 + (x11 - x01) * tg
-            out[c] = y0 + (y1 - y0) * tb
+        sampleTetra(i000, sg, sb, ar.frac[r], ag.frac[g], ab.frac[b], out)
+    }
+
+    /** Standard 6-simplex tetrahedral interpolation inside one unit LUT cell. */
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun sampleTetra(
+        i000: Int, sg: Int, sb: Int,
+        tr: Float, tg: Float, tb: Float,
+        out: FloatArray,
+    ) {
+        val d = data
+        val i111 = i000 + 3 + sg + sb
+        val w0: Float; val w1: Float; val w2: Float; val w3: Float
+        val p1: Int; val p2: Int
+        when {
+            tr > tg -> when {
+                tg > tb -> {
+                    p1 = i000 + 3; p2 = i000 + 3 + sg
+                    w0 = 1f - tr; w1 = tr - tg; w2 = tg - tb; w3 = tb
+                }
+                tr > tb -> {
+                    p1 = i000 + 3; p2 = i000 + 3 + sb
+                    w0 = 1f - tr; w1 = tr - tb; w2 = tb - tg; w3 = tg
+                }
+                else -> {
+                    p1 = i000 + sb; p2 = i000 + 3 + sb
+                    w0 = 1f - tb; w1 = tb - tr; w2 = tr - tg; w3 = tg
+                }
+            }
+            tb > tg -> {
+                p1 = i000 + sb; p2 = i000 + sg + sb
+                w0 = 1f - tb; w1 = tb - tg; w2 = tg - tr; w3 = tr
+            }
+            tb > tr -> {
+                p1 = i000 + sg; p2 = i000 + sg + sb
+                w0 = 1f - tg; w1 = tg - tb; w2 = tb - tr; w3 = tr
+            }
+            else -> {
+                p1 = i000 + sg; p2 = i000 + 3 + sg
+                w0 = 1f - tg; w1 = tg - tr; w2 = tr - tb; w3 = tb
+            }
         }
+        out[0] = d[i000] * w0 + d[p1] * w1 + d[p2] * w2 + d[i111] * w3
+        out[1] = d[i000 + 1] * w0 + d[p1 + 1] * w1 + d[p2 + 1] * w2 + d[i111 + 1] * w3
+        out[2] = d[i000 + 2] * w0 + d[p1 + 2] * w1 + d[p2 + 2] * w2 + d[i111 + 2] * w3
     }
 
     /** For one colour channel: the data offset of the lower grid cell and the position inside it, per 8-bit level. */
@@ -151,6 +167,25 @@ class Lut3D(
         private fun readTriple(parts: List<String>, into: FloatArray) {
             require(parts.size >= 4) { "Thiếu giá trị cho ${parts[0]}" }
             for (i in 0 until 3) into[i] = parts[i + 1].toFloat()
+        }
+
+        /** Parses a compact binary LUT (`1-byte size` followed by `size³ × 3` uint8 RGB values). */
+        fun parseBinary(bytes: ByteArray): Lut3D {
+            require(bytes.isNotEmpty()) { "Empty binary LUT" }
+            val size = bytes[0].toInt() and 0xff
+            require(size in 2..MAX_SIZE) { "LUT size $size not supported" }
+            val expected = 1 + size * size * size * 3
+            require(bytes.size == expected) { "Binary LUT has ${bytes.size} bytes, expected $expected" }
+            val inv = 1f / 255f
+            val data = FloatArray(size * size * size * 3) { i -> (bytes[1 + i].toInt() and 0xff) * inv }
+            return Lut3D(size, data)
+        }
+
+        /** Loads a compact binary LUT bundled on the JVM/Android classpath (e.g. `luts/grd_r.bin`). */
+        fun loadResource(path: String): Lut3D {
+            val stream = Lut3D::class.java.classLoader?.getResourceAsStream(path)
+                ?: throw IllegalArgumentException("Missing LUT resource: $path")
+            return stream.use { parseBinary(it.readBytes()) }
         }
 
         /** An identity LUT, handy for tests. */

@@ -61,13 +61,14 @@ object VintageEngine {
         val isHighResMatte = scene.mask != null && max(scene.mask.w, scene.mask.h) >= 480
         val guidedTight = if (scene.mask != null && (scene.relight > 0f || scene.flash > 0f)) {
             if (isHighResMatte) {
-                // MODNet provides a crisp 512–768 px photographic alpha matte: only apply a
-                // tiny sub-pixel RGB snap so fingers, hair, hat brims, and armpit holes stay exact.
+                // Slightly softer feathered RGB-guided snap around hair, hat brim, fingers, and
+                // arms so the subject integrates organically into the ambient background without a
+                // scissor-cut sticker outline.
                 GuidedFilter.refineToBytes(
                     px, w, h, parallel,
-                    radius = max(3, min(w, h) / 220),
-                    eps = 0.0005f,
-                    lo = 0.06f,
+                    radius = max(4, min(w, h) / 145),
+                    eps = 0.0018f,
+                    lo = 0.08f,
                     hi = 0.92f,
                 ) { u, v -> scene.mask.sample(u, v) }
             } else {
@@ -89,17 +90,31 @@ object VintageEngine {
                 }
             }
         } else null
-        val baseLuma = if (scene.relight > 0f && scene.relightSubj > 1.05f && min(w, h) >= 32) {
-            BaseLuma.build(px, w, h)
+        val baseLuma: BaseLuma.Map? = if (scene.relight > 0f && scene.relightFlashIrr > 0.001f && min(w, h) >= 24) {
+            BaseLuma.build(px, w, h, guidedTight)
+        } else null
+        // Immutable snapshot of max(R,G,B) for FLASH+ specular crest detection (prevents parallel
+        // row-boundary races and uses only 1 byte/pixel).
+        val specMax8 = if (scene.relight > 0f) {
+            ByteArray(w * h).also { buf ->
+                forRows(h, parallel) { y0, y1 ->
+                    for (i in y0 * w until y1 * w) {
+                        val c = px[i]
+                        buf[i] = max((c shr 16) and 0xff, max((c shr 8) and 0xff, c and 0xff)).toByte()
+                    }
+                }
+            }
         } else null
         forRows(h, parallel) { y0, y1 ->
-            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise, guidedTight, baseLuma) else colorPass(px, w, y0, y1, look)
-        }
-        if (scene.relight > 0.01f && scene.relightSubj > 1.15f && min(w, h) >= 32) {
-            FlashClarity.apply(px, w, h, scene, guidedTight, parallel)
+            if (scene.adaptsColour) adaptiveColorPass(px, w, h, y0, y1, look, scene, denoise, guidedTight, baseLuma, specMax8) else colorPass(px, w, y1 = y1, y0 = y0, look = look, lutOverride = scene.gradeLut)
         }
         val glowAmount = look.glowAmount()
         val glow = if (glowAmount > 0f) Bloom.build(px, w, h, look.preset.bloomThreshold, parallel) else null
+        // High-threshold CCD halation strictly on extreme specular highlights during FLASH+ relight
+        // (respects the user's glow toggle and keeps midtones/white fabric crisp with zero halo).
+        val halation = if (glowAmount > 0f && scene.relight > 0f && min(w, h) >= 32) {
+            Bloom.build(px, w, h, threshold = HALATION_THRESHOLD, parallel = parallel, smallSide = 220, blurDiv = 42)
+        } else null
         val fin = Finish(
             vignette = look.vignetteAmount(),
             bloom = glowAmount,
@@ -109,13 +124,14 @@ object VintageEngine {
             grainEven = look.preset.grainEven,
             chroma = look.chromaAmount(longSide),
             chromaCell = look.chromaCell(longSide),
+            halation = if (halation != null) HALATION_STRENGTH * scene.relight else 0f,
         )
-        forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, fin, glow, seed) }
+        forRows(h, parallel) { y0, y1 -> finishPass(px, w, h, y0, y1, fin, glow, halation, seed) }
     }
 
     private class Finish(
         val vignette: Float, val bloom: Float, val bloomTint: FloatArray, val grain: Float, val grainCell: Float,
-        val grainEven: Float, val chroma: Float, val chromaCell: Float,
+        val grainEven: Float, val chroma: Float, val chromaCell: Float, val halation: Float = 0f,
     )
 
     internal inline fun forRows(n: Int, parallel: Boolean, crossinline block: (Int, Int) -> Unit) {
@@ -129,10 +145,10 @@ object VintageEngine {
         }
     }
 
-    private fun colorPass(px: IntArray, w: Int, y0: Int, y1: Int, look: Look) {
+    private fun colorPass(px: IntArray, w: Int, y0: Int, y1: Int, look: Look, lutOverride: Lut3D? = null) {
         val t = look.intensity
-        // every colour step of the preset, baked into one LUT (see ColorGrade)
-        val lut = look.preset.grade
+        // every colour step of the preset, baked into one LUT (see ColorGrade), or scene-adaptive LUT
+        val lut = lutOverride ?: look.preset.grade
         val tmp = FloatArray(3)
 
         for (i in y0 * w until y1 * w) {
@@ -161,13 +177,14 @@ object VintageEngine {
     private fun adaptiveColorPass(
         px: IntArray, w: Int, h: Int, y0: Int, y1: Int, look: Look, s: Scene,
         denoise: ShadowDenoise?, guidedTight: ByteArray?, baseLuma: BaseLuma.Map? = null,
+        specMax8: ByteArray? = null,
     ) {
         if (s.flash <= 0f && s.relight <= 0f && s.skinLift <= 0f && s.skinFresh <= 0f) {
             shoulderColorPass(px, w, y0, y1, look, s)
             return
         }
         val t = look.intensity
-        val lut = look.preset.grade
+        val lut = s.gradeLut ?: look.preset.grade
         val tmp = FloatArray(3)
         val shadeTmp = FloatArray(2)
         val longSide = max(w, h).toFloat()
@@ -226,28 +243,94 @@ object VintageEngine {
                         dz, s.subjectZ, skyGuard, skyBlend,
                     )
                     var gain = Scene.relightGain(bell, wRelight, subjGain, bgGain, hotGain)
-                    if (dz >= 0f && wRelight > 0.01f) {
-                        val zRel = (dz - s.subjectZ).coerceIn(-0.24f, 0.24f)
-                        gain *= 1f + 0.14f * zRel * wRelight
-                    }
-                    var ndotl = -1f
-                    var spec = 0f
-                    if (s.depth != null && wRelight > 0.01f) {
-                        s.depth.shading(u, v, s.subjectX, s.subjectY, shadeTmp)
-                        ndotl = shadeTmp[0]
-                        spec = shadeTmp[1] * Scene.skin(r8 * INV255, g8 * INV255, b8 * INV255)
+                    // Physical 3D inverse-square foreground falloff: nearby foliage/props at the
+                    // subject's depth catch soft partial flash light instead of becoming a dead
+                    // black cutout ring, while distant sky and ocean stay deeply moody.
+                    var bgLocal = bgGain
+                    if (dz >= 0f) {
+                        if (wRelight > 0.01f) {
+                            val zRel = (dz - s.subjectZ).coerceIn(-0.24f, 0.24f)
+                            gain *= 1f + 0.08f * zRel * wRelight
+                        }
+                        if (wRelight < 0.99f && lumaIn < 0.58f) {
+                            val nearDepth = Scene.smoothstep(s.subjectZ - 0.22f, s.subjectZ + 0.04f, dz)
+                            val nonSky = 1f - Scene.smoothstep(0.36f, 0.58f, lumaIn)
+                            val prox = nearDepth * nonSky * bell * s.relight
+                            bgLocal = bgGain + (0.94f - bgGain) * (0.62f * prox)
+                            if (wRelight <= 0.001f) gain = bgLocal
+                        }
                     }
                     val lBase = baseLuma?.sample(x, y) ?: -1f
-                    if (denoise != null && gain > 1.05f) {
-                        denoise.sample(x, y, gain, tmp)
+                    // Enable smooth 3D surface-normal shading & Blinn-Phong specular when using
+                    // high-resolution monocular depth (Depth Anything V2 Small, >= 400 px); keep
+                    // it off only for coarse 256×256 MiDaS maps on high-res portraits.
+                    val isHighResDepth = s.depth != null && max(s.depth.w, s.depth.h) >= 400
+                    var ndotl = -1f
+                    var normalSpec = 0f
+                    if (s.depth != null && (isHighResDepth || !isHighRes) && wRelight > 0.01f) {
+                        s.depth.shading(u, v, s.subjectX, s.subjectY, shadeTmp)
+                        ndotl = shadeTmp[0]
+                        if (isHighResDepth) normalSpec = shadeTmp[1]
+                    }
+                    val side = ((pxx - sx) * s.lightDirX + (py - sy) * s.lightDirY) / max(0.05f, s.subjectR)
+                    // Positive-only optical Xenon specular sheen strictly on smooth facing bright
+                    // skin crests (nose bridge, cheekbone, lower lip) and jewelry — zero negative
+                    // halo or gritty pixel sparkle.
+                    var spec = 0f
+                    if (wRelight > 0.10f && specMax8 != null) {
+                        val spD = max(3, min(w, h) / 220)
+                        val ym = max(0, y - spD) * w; val yp = min(h - 1, y + spD) * w
+                        val xm = max(0, x - spD); val xp = min(w - 1, x + spD)
+                        val lSelf = Scene.toLinear8(specMax8[i].toInt() and 0xff)
+                        val lAvg = 0.25f * (
+                            Scene.toLinear8(specMax8[ym + xm].toInt() and 0xff) +
+                                Scene.toLinear8(specMax8[ym + xp].toInt() and 0xff) +
+                                Scene.toLinear8(specMax8[yp + xm].toInt() and 0xff) +
+                                Scene.toLinear8(specMax8[yp + xp].toInt() and 0xff)
+                            )
+                        val crest = max(0f, lSelf - lAvg)
+                        val macroCrest = if (lBase >= 0f) max(0f, lSelf - lBase) else crest
+                        val sk = Scene.skin(r8 * INV255, g8 * INV255, b8 * INV255)
+                        val isMetal = Scene.smoothstep(0.08f, 0.20f, crest) * 0.85f
+                        val skinCrest = sk * Scene.smoothstep(0.025f, 0.10f, macroCrest) * Scene.smoothstep(0.12f, 0.28f, lSelf)
+                        val skinMask = max(skinCrest, isMetal)
+                        val normalGate = if (isHighResDepth) (0.35f + 0.65f * normalSpec) else 1f
+                        if (skinMask > 0.02f) {
+                            val sheenBand = Scene.smoothstep(0.12f, 0.30f, lSelf) * (1f - Scene.smoothstep(0.62f, 0.88f, lSelf))
+                            spec = max(0f, (0.085f * sheenBand * skinMask * normalGate + 0.045f * sk * normalSpec * sheenBand) * (0.45f + 0.55f * bell))
+                        }
+                    }
+                    // Skin fill-flash light reaching this pixel: nearer parts of the body (hand,
+                    // shoulder) catch more than farther ones (inverse-square falloff from the depth
+                    // map), surfaces turned away from the camera (arm edges, jaw line) less (Lambert
+                    // N·L from the depth normals), and the beam is a little hotter at its centre.
+                    var fillScale = 1f
+                    if (s.skinFillC > 0f) {
+                        val zf = if (dz >= 0f) 1f + 0.28f * ((dz - s.subjectZ).coerceIn(-0.24f, 0.24f) / 0.24f) else 1f
+                        val nf = if (ndotl >= 0f) 0.76f + 0.24f * ndotl.coerceIn(0f, 1f) else 1f
+                        fillScale = zf * nf * (0.90f + 0.10f * bell)
+                    }
+                    val liftsSkin = s.skinFillC > 0f && wRelight > 0.05f
+                    if (denoise != null && (gain > 1.05f || liftsSkin || (s.relightFlashIrr > 0.001f && wRelight > 0.05f))) {
+                        denoise.sample(x, y, max(gain, if (wRelight > 0.05f) 2.2f else 1f), tmp)
                         Scene.relightPixel(
                             Scene.toLinear(tmp[0]), Scene.toLinear(tmp[1]), Scene.toLinear(tmp[2]),
                             gain, veil, wRelight, roll, tmp, spec = spec, lumaIn = lumaIn, ndotl = ndotl, lBase = lBase,
+                            side = side, lightAsym = s.lightAsym,
+                            tintR = s.tintR, tintG = s.tintG, tintB = s.tintB, nightAmt = s.nightAmt,
+                            flashIrr = s.relightFlashIrr, ambKeep = s.relightAmbKeep, bell = bell, bgGain = bgLocal,
+                            fillM = s.skinFillM, fillC = s.skinFillC, fillG = s.skinChromaG, fillB = s.skinChromaB,
+                            fillScale = fillScale,
                         )
                     } else {
                         Scene.relightPixel(
                             Scene.toLinear8(r8), Scene.toLinear8(g8), Scene.toLinear8(b8),
                             gain, veil, wRelight, roll, tmp, spec = spec, lumaIn = lumaIn, ndotl = ndotl, lBase = lBase,
+                            side = side, lightAsym = s.lightAsym,
+                            tintR = s.tintR, tintG = s.tintG, tintB = s.tintB, nightAmt = s.nightAmt,
+                            flashIrr = s.relightFlashIrr, ambKeep = s.relightAmbKeep, bell = bell, bgGain = bgLocal,
+                            fillM = s.skinFillM, fillC = s.skinFillC, fillG = s.skinChromaG, fillB = s.skinChromaB,
+                            fillScale = fillScale,
                         )
                     }
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]
@@ -304,7 +387,7 @@ object VintageEngine {
      */
     private fun shoulderColorPass(px: IntArray, w: Int, y0: Int, y1: Int, look: Look, s: Scene) {
         val t = look.intensity
-        val lut = look.preset.grade
+        val lut = s.gradeLut ?: look.preset.grade
         val tmp = FloatArray(3)
         val knee = s.knee
         val a = s.shoulder
@@ -341,7 +424,7 @@ object VintageEngine {
 
     private fun finishPass(
         px: IntArray, w: Int, h: Int, y0: Int, y1: Int,
-        f: Finish, glow: Bloom.Map?, seed: Int,
+        f: Finish, glow: Bloom.Map?, halation: Bloom.Map?, seed: Int,
     ) {
         val cx = (w - 1) * 0.5f
         val cy = (h - 1) * 0.5f
@@ -352,6 +435,7 @@ object VintageEngine {
         val bloomR = bloom * f.bloomTint[0]
         val bloomG = bloom * f.bloomTint[1]
         val bloomB = bloom * f.bloomTint[2]
+        val hal = f.halation
         val grain = f.grain
         val even = f.grainEven
         val chroma = f.chroma
@@ -362,6 +446,7 @@ object VintageEngine {
         val blotchy = f.chromaCell > CLUMP_MIN
         val invChromaCell = 1f / f.chromaCell
         val gs = FloatArray(3)
+        val hs = FloatArray(3)
         val grainNoise = NoiseRow(seed)
         val chromaR = NoiseRow(seed + CHROMA_SEED_R)
         val chromaB = NoiseRow(seed + CHROMA_SEED_B)
@@ -383,6 +468,13 @@ object VintageEngine {
                     r = 1f - (1f - r) * (1f - gs[0] * bloomR)
                     g = 1f - (1f - g) * (1f - gs[1] * bloomG)
                     b = 1f - (1f - b) * (1f - gs[2] * bloomB)
+                }
+                if (halation != null && hal > 0f) {
+                    halation.sample(x, y, hs)
+                    // Subtle warm-neutral Xenon CCD halation added gently on extreme highlights only.
+                    r = (r + hs[0] * hal * 1.06f).coerceAtMost(1f)
+                    g = (g + hs[1] * hal * 0.96f).coerceAtMost(1f)
+                    b = (b + hs[2] * hal * 0.90f).coerceAtMost(1f)
                 }
 
                 if (vig > 0f) {
@@ -430,6 +522,8 @@ object VintageEngine {
     }
 
     private const val INV_2_24 = 1f / 16777216f
+    private const val HALATION_THRESHOLD = 0.89f
+    private const val HALATION_STRENGTH = 0.11f
 
     /** Grain cells below this many pixels stay per-pixel noise. */
     private const val CLUMP_MIN = 1.2f
@@ -772,45 +866,71 @@ object VintageEngine {
             }
         }
 
-        fun build(px: IntArray, w: Int, h: Int): Map {
-            val ds = max(1, min(w, h) / 160)
+        fun build(px: IntArray, w: Int, h: Int, mask: ByteArray? = null): Map {
+            val ds = max(1, min(w, h) / 200)
             val sw = max(8, (w + ds - 1) / ds)
             val sh = max(8, (h + ds - 1) / ds)
             val n = sw * sh
             val src = FloatArray(n)
-            val src2 = FloatArray(n)
+            val wt = FloatArray(n)
+            val inv255 = 1f / 255f
             for (sy in 0 until sh) {
                 val y0 = sy * ds; val y1 = min(y0 + ds, h)
                 for (sx in 0 until sw) {
                     val x0 = sx * ds; val x1 = min(x0 + ds, w)
-                    var acc = 0f; var cnt = 0
+                    var acc = 0f; var wAcc = 0f; var cnt = 0
                     for (yy in y0 until y1) {
                         val row = yy * w
                         for (xx in x0 until x1) {
-                            val c = px[row + xx]
+                            val idx = row + xx
+                            val c = px[idx]
                             val m = max((c shr 16) and 0xff, max((c shr 8) and 0xff, c and 0xff))
-                            acc += Scene.toLinear8(m)
+                            val lv = Scene.toLinear8(m)
+                            val mw = if (mask != null) (mask[idx].toInt() and 0xff) * inv255 else 1f
+                            acc += lv * mw
+                            wAcc += mw
                             cnt++
                         }
                     }
-                    val v = acc / max(1, cnt)
                     val i = sy * sw + sx
-                    src[i] = v
-                    src2[i] = v * v
+                    if (wAcc > 0.01f) {
+                        src[i] = acc / wAcc
+                        wt[i] = (wAcc / max(1, cnt)).coerceIn(0f, 1f)
+                    } else {
+                        val c = px[(y0 * w + x0)]
+                        val m = max((c shr 16) and 0xff, max((c shr 8) and 0xff, c and 0xff))
+                        src[i] = Scene.toLinear8(m)
+                        wt[i] = 0f
+                    }
                 }
             }
-            val r = max(3, min(sw, sh) / 18)
-            val eps = 0.06f
+            // Normalized mask-weighted self-guided filter: bright sky & dark bushes outside the
+            // mask never contaminate the subject's illumination base, while sharp material edges
+            // (dark hair vs skin, skin vs white shirt) stay crisp without halos.
+            val r = max(4, min(sw, sh) / 14)
+            val eps = 0.028f
             val tmp = FloatArray(n)
-            val meanI = boxMean1(src, sw, sh, r, tmp)
-            val meanII = boxMean1(src2, sw, sh, r, tmp)
+            val wSrc = FloatArray(n) { src[it] * wt[it] }
+            val wSrc2 = FloatArray(n) { src[it] * src[it] * wt[it] }
+            val hasMask = mask != null
+            val meanW = if (hasMask) boxMean1(wt, sw, sh, r, tmp) else FloatArray(n) { 1f }
+            val meanI = boxMean1(wSrc, sw, sh, r, tmp)
+            val meanII = boxMean1(wSrc2, sw, sh, r, tmp)
             val a = FloatArray(n)
             val b = FloatArray(n)
             for (i in 0 until n) {
-                val v = max(0f, meanII[i] - meanI[i] * meanI[i])
-                val ai = v / (v + eps)
-                a[i] = ai
-                b[i] = meanI[i] * (1f - ai)
+                val ww = meanW[i]
+                if (ww > 0.02f) {
+                    val mi = meanI[i] / ww
+                    val mii = meanII[i] / ww
+                    val v = max(0f, mii - mi * mi)
+                    val ai = v / (v + eps)
+                    a[i] = ai
+                    b[i] = mi * (1f - ai)
+                } else {
+                    a[i] = 1f
+                    b[i] = 0f
+                }
             }
             val meanA = boxMean1(a, sw, sh, r, tmp)
             val meanB = boxMean1(b, sw, sh, r, tmp)
@@ -845,10 +965,12 @@ object VintageEngine {
 
     internal object FlashClarity {
         fun apply(px: IntArray, w: Int, h: Int, s: Scene, guidedTight: ByteArray?, parallel: Boolean) {
-            val strength = Scene.smoothstep(1.15f, 3.0f, s.relightSubj) * s.relight
+            // Crisp compact-camera direct-flash micro-contrast (hair, hat weave, jewelry, straps)
+            // while strongly sparing smooth skin so cheeks never look blotchy.
+            val strength = Scene.smoothstep(1.6f, 3.8f, s.relightSubj) * s.relight
             if (strength <= 0.01f) return
-            val kMid = 0.42f * strength
-            val kFine = 0.22f * strength
+            val kMid = 0.10f * strength
+            val kFine = 0.06f * strength
             val n = w * h
             val luma = FloatArray(n)
             forRows(h, parallel) { y0, y1 ->
@@ -889,14 +1011,15 @@ object VintageEngine {
                         val g = ((c shr 8) and 0xff) * INV255
                         val b = (c and 0xff) * INV255
 
-                        val dMid = yc - yMid[i]
-                        val dFine = yc - yFine[i]
-                        val edgeSafe = 1f - Scene.smoothstep(0.08f, 0.22f, abs(dMid))
+                        val dMid = (yc - yMid[i]).coerceIn(-0.08f, 0.08f)
+                        val dFine = (yc - yFine[i]).coerceIn(-0.06f, 0.06f)
+                        val edgeSafe = 1f - Scene.smoothstep(0.05f, 0.14f, abs(dMid))
                         val skin = Scene.skin(r, g, b)
-                        val fineSafe = 1f - 0.55f * skin
-                        val hlSafe = 1f - 0.35f * Scene.smoothstep(0.90f, 0.99f, yc)
-                        val boost = (dMid * kMid * edgeSafe + dFine * kFine * fineSafe) * wSubj * hlSafe
-                        val scale = ((yc + boost) / yc).coerceIn(0.78f, 1.32f)
+                        val fineSafe = 1f - 0.96f * skin
+                        val midSafe = 1f - 0.72f * skin
+                        val hlSafe = 1f - 0.45f * Scene.smoothstep(0.84f, 0.99f, yc)
+                        val boost = (dMid * kMid * edgeSafe * midSafe + dFine * kFine * fineSafe) * wSubj * hlSafe
+                        val scale = ((yc + boost) / yc).coerceIn(0.93f, 1.14f)
                         px[i] = pack(r * scale, g * scale, b * scale)
                     }
                 }
@@ -947,8 +1070,16 @@ object VintageEngine {
         }
 
         /** [parallel] splits the downsampling (one read of every pixel) over all cores. */
-        fun build(px: IntArray, w: Int, h: Int, threshold: Float, parallel: Boolean = false): Map {
-            val ds = max(1, min(w, h) / BLOOM_SMALL_SIDE)
+        fun build(
+            px: IntArray,
+            w: Int,
+            h: Int,
+            threshold: Float,
+            parallel: Boolean = false,
+            smallSide: Int = BLOOM_SMALL_SIDE,
+            blurDiv: Int = 24,
+        ): Map {
+            val ds = max(1, min(w, h) / smallSide)
             val sw = max(1, w / ds)
             val sh = max(1, h / ds)
             val data = FloatArray(sw * sh * 3)
@@ -974,7 +1105,7 @@ object VintageEngine {
                     }
                 }
             }
-            val radius = max(2, min(sw, sh) / 24)
+            val radius = max(2, min(sw, sh) / blurDiv)
             repeat(3) { boxBlur(data, sw, sh, radius) }
             return Map(sw, sh, sw.toFloat() / w, sh.toFloat() / h, data)
         }

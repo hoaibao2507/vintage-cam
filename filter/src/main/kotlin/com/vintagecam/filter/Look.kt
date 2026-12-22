@@ -21,6 +21,12 @@ data class Look(
      * less sharpening on skin, and a person mask on saved photos.
      */
     val smart: Boolean = true,
+    /**
+     * Captured/EXIF sensor ISO (0 = unknown, keeps the preset's baseline noise level). When > 0,
+     * smoothly scales luma grain and CCD chroma blotches around ISO 400 (daylight ISO 100 clean,
+     * indoor/night ISO 800–1600+ authentically noisier).
+     */
+    val iso: Int = 0,
 ) {
     /**
      * Preset base + user offset, kept in 0..1: 0 = crisp phone-like sharpening, ~0.44 = neutral,
@@ -72,10 +78,25 @@ data class Look(
 
     fun vignetteAmount(): Float = if (vignette) preset.vignette * intensity else 0f
     fun glowAmount(): Float = if (glow) preset.bloom * intensity else 0f
+
+    /** Smooth log₂ gain for luma grain around ISO 400 (1.0× when [iso] <= 0). */
+    fun isoGrainScale(): Float {
+        if (iso <= 0) return 1f
+        val stops = kotlin.math.ln(iso.coerceIn(50, 3200) / 400f) / LN2
+        return Math.pow(1.36, stops.toDouble()).toFloat().coerceIn(0.55f, 1.85f)
+    }
+
+    /** Smooth log₂ gain for CCD chroma blotches around ISO 400 (rises faster than luma noise). */
+    fun isoChromaScale(): Float {
+        if (iso <= 0) return 1f
+        val stops = kotlin.math.ln(iso.coerceIn(50, 3200) / 400f) / LN2
+        return Math.pow(1.52, stops.toDouble()).toFloat().coerceIn(0.40f, 2.20f)
+    }
+
     fun grainAmount(longSide: Int): Float =
-        if (grain) preset.grain * cellScale(grainCell(longSide)) * intensity else 0f
+        if (grain) preset.grain * cellScale(grainCell(longSide)) * isoGrainScale() * intensity else 0f
     fun chromaAmount(longSide: Int): Float =
-        if (grain) preset.chromaNoise * cellScale(chromaCell(longSide)) * intensity else 0f
+        if (grain) preset.chromaNoise * cellScale(chromaCell(longSide)) * isoChromaScale() * intensity else 0f
 
     /**
      * Keeps the input photo's native sharpness and cleanliness while keeping its colour grade,
@@ -108,6 +129,7 @@ data class Look(
 
     companion object {
         const val DEFAULT_SOFTNESS = 0.40f
+        private const val LN2 = 0.6931472f
 
         /** Effective softness at which [softK] is zero: neither sharpened nor softened. */
         const val NEUTRAL_SOFTNESS = 0.8f / 1.8f

@@ -148,6 +148,33 @@ object ColorGrade {
         g = p.tone(g)
         b = p.tone(b)
 
+        // Authentic CCD per-channel highlight clipping & gentle well-bleed: early-2000s compact
+        // sensors clip RGB channels slightly unevenly instead of flattening uniformly to grey,
+        // giving sunlit shirts, sky edges and lamps a creamy digicam shoulder (baked into the LUT).
+        if (!mono && p.whitePoint < 0.999f) {
+            val strength = ((1f - p.whitePoint) / 0.14f).coerceIn(0f, 1f)
+            val kneeR = 0.84f; val kneeG = 0.87f; val kneeB = 0.90f
+            val overR = max(0f, r - kneeR)
+            val overG = max(0f, g - kneeG)
+            val overB = max(0f, b - kneeB)
+            val bleed = (overR + overG + overB) * 0.24f * strength
+            if (bleed > 0f) {
+                r = (r + bleed * 0.92f).coerceAtMost(1f)
+                g = (g + bleed * 0.88f).coerceAtMost(1f)
+                b = (b + bleed * 0.78f).coerceAtMost(1f)
+            }
+            // Soft desaturation only on extreme clipped tips (keeps pastel highlights lively).
+            val top = max(r, max(g, b))
+            if (top > 0.88f) {
+                val tClip = ((top - 0.88f) / 0.12f).coerceIn(0f, 1f)
+                val roll = tClip * tClip * 0.28f * strength
+                val lm = 0.299f * r + 0.587f * g + 0.114f * b
+                r += (lm - r) * roll
+                g += (lm - g) * roll
+                b += (lm - b) * roll
+            }
+        }
+
         val l = 0.299f * r + 0.587f * g + 0.114f * b
         if (!mono) {
             val sat = p.saturation

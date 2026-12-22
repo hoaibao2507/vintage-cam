@@ -58,6 +58,7 @@ class FilterPreviewTest {
     fun bakedLutMatchesThePipeline() {
         val exact = FloatArray(3); val baked = FloatArray(3)
         for (p in Presets.ALL) {
+            if (p.lut != null) continue
             val rnd = java.util.Random(5)
             val n = 4000
             val d = FloatArray(3 * n)
@@ -355,8 +356,8 @@ class FilterPreviewTest {
         val outDir = File(samplesDir, "out").apply { mkdirs() }
         val cell = 420
         val columns = listOf(
-            "FRESH" to (Look(Presets.FRESH, smart = false) to false),
-            "FRESH smart" to (Look(Presets.FRESH) to true),
+            "DIGI" to (Look(Presets.DIGI, smart = false) to false),
+            "DIGI smart" to (Look(Presets.DIGI) to true),
             "FLASH no light" to (Look(Presets.FLASH, smart = false) to false),
             "FLASH smart" to (Look(Presets.FLASH) to true),
         )

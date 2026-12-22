@@ -88,11 +88,15 @@ class Preset(
      * to the person mask so bright skies don't form a halo. 0 = off.
      */
     val flashRelight: Float = 0f,
-    /** When set, colour comes from this imported 3D LUT instead of the parameters above. */
+    /** When set, colour comes from this 3D LUT instead of the parameters above. */
     val lut: Lut3D? = null,
+    /** Optional adaptive LUT used automatically for dim indoor / low-light scenes. */
+    val indoorLut: Lut3D? = null,
+    /** Optional adaptive LUT used automatically when the real camera flash fired. */
+    val flashLut: Lut3D? = null,
+    /** True only for user-imported `.cube` LUTs (shows badge in the preset carousel). */
+    val isUserLut: Boolean = false,
 ) {
-    val isUserLut: Boolean get() = lut != null
-
     /** Copy of this preset keeping its baked colour grade, flash and vignette with zero grain, glow or lens blur. */
     val sharpCopy: Preset by lazy {
         if (grain == 0f && chromaNoise == 0f && bloom == 0f && softness == Look.NEUTRAL_SOFTNESS &&
@@ -106,6 +110,9 @@ class Preset(
             flash = flash,
             flashRelight = flashRelight,
             lut = grade,
+            indoorLut = indoorLut,
+            flashLut = flashLut,
+            isUserLut = isUserLut,
         )
     }
 
@@ -251,42 +258,40 @@ object Presets {
     )
 
     /**
-     * Direct Xenon flash relighting for dark or backlit photos: turns an underexposed or
-     * silhouette shot into a camera-flash frame, bringing the subject up to clean daylight flash
-     * exposure while pushing the ambient background into deep falloff. Keeps original sharpness
-     * and cleanliness edge-to-edge (no artificial grain, bloom haze, corner blur or fringing).
+     * Reflectance-safe direct Xenon flash: uses edge-preserving smooth illumination ([BaseLuma])
+     * to illuminate faces and subjects cleanly at ~5600 K neutral daylight while dropping the
+     * background for realistic depth, keeping dark fabrics silky-black (zero lifted blotches),
+     * white fabrics luminous with full fold detail, and 100 % of the input photo's native sharpness.
      */
     val FLASH_PLUS = Preset(
         id = "flash_plus", name = "FLASH+",
         exposure = 1.0f,
-        // clean Xenon daylight (~5600 K): neutral whites, slightly cool to counter ambient casts
-        wb = floatArrayOf(0.985f, 0.990f, 1.018f),
+        // Clean neutral-crisp Xenon ~5600 K base: avoids flushed orange/red skin casts.
+        wb = floatArrayOf(1.0f, 1.0f, 1.005f),
         mixer = floatArrayOf(
-            1.02f, -0.01f, -0.01f,
-            -0.01f, 1.02f, -0.01f,
-            -0.01f, 0.02f, 0.99f,
+            1.0f, 0.0f, 0.0f,
+            0.0f, 1.0f, 0.0f,
+            0.0f, 0.0f, 1.0f,
         ),
         hues = HueTune(
+            // Real Xenon direct flash renders skin slightly cleaner, brighter, and less red-flushed,
+            // while keeping skies and oceans deep and moody.
             red = HueBand(sat = -0.02f),
-            // flash-lit skin stays warm and natural rather than chalky or flushed
-            orange = HueBand(sat = -0.05f, lum = 0.015f),
+            orange = HueBand(sat = -0.04f, lum = 0.03f),
             yellow = HueBand(sat = -0.04f),
-            aqua = HueBand(hue = 4f, sat = -0.02f),
-            blue = HueBand(sat = 0.04f, lum = -0.04f),
+            aqua = HueBand(sat = 0.0f),
+            blue = HueBand(sat = 0.05f, lum = -0.04f),
         ),
-        // crisp flash contrast with rich deep blacks and preserved highlight texture
-        contrast = 0.26f,
-        gamma = 1.0f,
+        // Balanced S-curve with gentle midtone lift for crisp eyes/brows & bright rosy skin.
+        contrast = 0.22f,
+        gamma = 0.96f,
         whitePoint = 1.0f,
-        blackLift = 0.0f,
-        whiteLevel = 0.975f,
-        saturation = 0.98f,
-        shadowTint = floatArrayOf(-0.002f, 0.0f, 0.006f),
-        highlightTint = floatArrayOf(0.0f, 0.0f, 0.002f),
-        // gentle wide-angle flash tube falloff at the corners
-        vignette = 0.12f,
-        // no artificial grain, chroma noise, hazy bloom, corner blur or fringing so lifted
-        // photos keep the sharpness and cleanliness of the input image
+        blackLift = 0.004f,
+        whiteLevel = 0.994f,
+        saturation = 1.02f,
+        shadowTint = floatArrayOf(-0.001f, 0.0f, 0.003f),
+        highlightTint = floatArrayOf(0.0f, 0.0f, 0.001f),
+        vignette = 0.14f,
         grain = 0f,
         chromaNoise = 0f,
         bloom = 0f,
@@ -390,242 +395,6 @@ object Presets {
         aberration = 0f,
     )
 
-    /**
-     * Black & white through an orange filter: brighter skin, darker blue sky, more bite in clouds
-     * and buildings; rich blacks with smooth mid-greys.
-     */
-    val MONO = Preset(
-        id = "mono", name = "B&W",
-        exposure = 1.0f,
-        mixer = floatArrayOf(
-            0.50f, 0.42f, 0.08f,
-            0.50f, 0.42f, 0.08f,
-            0.50f, 0.42f, 0.08f,
-        ),
-        // the filter: lightness by hue before the colour is dropped
-        hues = HueTune(
-            red = HueBand(lum = 0.08f),
-            orange = HueBand(lum = 0.06f),
-            yellow = HueBand(lum = 0.08f),
-            green = HueBand(lum = -0.05f),
-            aqua = HueBand(lum = -0.20f),
-            blue = HueBand(lum = -0.30f),
-            purple = HueBand(lum = -0.15f),
-        ),
-        contrast = 0.55f,
-        gamma = 1.02f,
-        whitePoint = 0.97f,
-        blackLift = 0.012f,
-        highlightTint = floatArrayOf(0.012f, 0.006f, -0.010f),
-        vignette = 0.28f,
-        grain = 0f,
-        bloom = 0.12f,
-        bloomThreshold = 0.82f,
-        softness = Look.NEUTRAL_SOFTNESS,
-        monochrome = true,
-    )
-
-    /**
-     * Fujifilm FinePix (Super CCD): near neutral with a hint of green and a slight warmth, foliage
-     * kept in many separate shades, natural reds that lean a little orange, a clear sky (cyan
-     * pulled toward blue), restrained saturation, flat calm mid-tones between hard-clipped
-     * shadows and highlights, clean low-noise texture with crisp, slightly haloed edges, no
-     * vignette, corners that soften at wide angle with a light colour fringe.
-     *
-     * Measured on the FinePix F30 (Imaging Resource): fairly high contrast in sun, strong reds and
-     * blues slightly oversaturated, reds shifted toward orange, cyan toward blue, often a slight
-     * warm cast, visible sharpening halos, low noise, 5–6 px of fringing in the worst corner.
-     * dpreview (same camera): natural, accurate colour a little less saturated than most
-     * consumer cameras; a steep tone curve with fairly flat mid-tones but hard-clipped shadows and
-     * highlights; no visible vignetting; class-leading low noise.
-     */
-    val FINEPIX = Preset(
-        id = "finepix", name = "FINEPIX",
-        exposure = 1.03f,
-        wb = floatArrayOf(1.0f, 1.01f, 0.98f),
-        mixer = floatArrayOf(
-            1.06f, -0.04f, -0.02f,
-            -0.05f, 1.08f, -0.03f,
-            -0.03f, 0.06f, 0.97f,
-        ),
-        hues = HueTune(
-            red = HueBand(hue = 4f, sat = 0.08f),
-            orange = HueBand(sat = -0.04f, lum = 0.03f),
-            // yellow-greens lean yellow, deep greens lean blue: the foliage spreads into shades
-            yellow = HueBand(hue = -3f, sat = 0.05f, lum = 0.02f),
-            green = HueBand(hue = 5f, sat = 0.10f, lum = -0.04f),
-            aqua = HueBand(hue = 8f, sat = 0.10f),
-            blue = HueBand(hue = -4f, sat = 0.12f, lum = -0.06f),
-        ),
-        // flat mid-tones, hard ends: a gentle S with an early white point and clipped deep shadows
-        contrast = 0.24f,
-        gamma = 1.0f,
-        whitePoint = 0.95f,
-        blackLift = -0.012f,
-        saturation = 1.04f,
-        shadowTint = floatArrayOf(-0.010f, 0.014f, 0.016f),
-        highlightTint = floatArrayOf(0.010f, 0.004f, 0.004f),
-        vignette = 0.08f,
-        grain = 0f,
-        chromaNoise = 0f,
-        bloom = 0.12f,
-        bloomThreshold = 0.80f,
-        softness = Look.NEUTRAL_SOFTNESS,
-        edgeSoftness = 0f,
-        aberration = 0f,
-    )
-
-    /**
-     * Nikon Coolpix: a daylight balance that leans a little warm and red, lightly rosy skin,
-     * natural, bright colour with a little extra in reds and blues (a sky pulled from cyan toward
-     * blue), clear mid-tones with medium-high contrast and more highlight room than the others,
-     * very fine grain, soft, barely processed detail and a lens that stays sharp almost to the
-     * corners.
-     *
-     * Measured on the Coolpix 7900 (Imaging Resource): auto white balance warm with a red lean,
-     * reds and blues oversaturated quite a bit, cyan shifted toward blue, skin pink-orange at the
-     * default saturation, high contrast, very fine-grained noise, corners better than average,
-     * moderate fringing at wide angle.
-     * dpreview (same camera): natural, bright colour without exaggeration, far less processed
-     * than rivals, soft-looking images, blown highlights rare, edge-to-edge consistency, very
-     * little fringing, a little more (finer) noise at low ISO from lighter noise reduction.
-     */
-    val COOLPIX = Preset(
-        id = "coolpix", name = "COOLPIX",
-        exposure = 1.02f,
-        wb = floatArrayOf(1.02f, 1.0f, 0.96f),
-        mixer = floatArrayOf(
-            1.02f, -0.01f, -0.01f,
-            -0.01f, 1.02f, -0.01f,
-            -0.01f, 0.02f, 0.99f,
-        ),
-        hues = HueTune(
-            red = HueBand(sat = 0.07f),
-            // rosy skin, held back from going orange
-            orange = HueBand(hue = -3f, sat = 0.04f),
-            aqua = HueBand(hue = 10f, sat = 0.04f),
-            blue = HueBand(hue = 5f, sat = 0.10f, lum = -0.06f),
-        ),
-        contrast = 0.38f,
-        gamma = 1.0f,
-        // more highlight room than the other brand looks
-        whitePoint = 0.97f,
-        blackLift = 0.022f,
-        saturation = 1.02f,
-        shadowTint = floatArrayOf(0.0f, 0.002f, 0.010f),
-        highlightTint = floatArrayOf(0.008f, 0.005f, -0.002f),
-        vignette = 0.18f,
-        grain = 0f,
-        chromaNoise = 0f,
-        bloom = 0.12f,
-        bloomThreshold = 0.82f,
-        softness = Look.NEUTRAL_SOFTNESS,
-        edgeSoftness = 0f,
-        aberration = 0f,
-    )
-
-    /**
-     * Kodak EasyShare: warm, vivid "Kodak colour": strong reds, yellows and hot pinks, a bright
-     * blue, lush greens, rich pinkish skin, punchy contrast, dense colour in the highlights and a
-     * warm glow on whites and yellows. Soft-ish detail without sharpening halos, very soft
-     * corners, a visible colour fringe and the most noise of the brand looks.
-     *
-     * Measured on the EasyShare V570 (Imaging Resource): bright, snappy pictures, very high
-     * contrast in harsh light, reds, blues and greens oversaturated quite a bit, skin oversaturated
-     * and pinkish, often a warm-red cast, slightly soft with no strong edge enhancement, very soft
-     * corners, moderately high fringing, moderate-to-high noise with smearing noise reduction.
-     * dpreview (EasyShare Z740): rich, saturated, vibrant yet natural "Kodak colour", a fairly
-     * steep contrast curve, slightly soft images, strong fringing in wide-angle corners, heavy
-     * noise reduction with chroma noise from ISO 200 up.
-     */
-    val EASYSHARE = Preset(
-        id = "easyshare", name = "EASYSHARE",
-        exposure = 1.05f,
-        wb = floatArrayOf(1.07f, 1.01f, 0.90f),
-        mixer = floatArrayOf(
-            1.10f, -0.07f, -0.03f,
-            0.02f, 1.02f, -0.04f,
-            -0.04f, 0.0f, 1.06f,
-        ),
-        hues = HueTune(
-            red = HueBand(sat = 0.20f),
-            // dense, slightly pink skin
-            orange = HueBand(hue = -3f, sat = 0.10f, lum = 0.03f),
-            yellow = HueBand(sat = 0.20f, lum = 0.03f),
-            green = HueBand(sat = 0.14f),
-            blue = HueBand(hue = -3f, sat = 0.25f, lum = -0.06f),
-            magenta = HueBand(sat = 0.22f),
-        ),
-        contrast = 0.50f,
-        gamma = 0.96f,
-        whitePoint = 0.97f,
-        blackLift = 0.03f,
-        saturation = 1.12f,
-        shadowTint = floatArrayOf(0.010f, 0.0f, 0.016f),
-        highlightTint = floatArrayOf(0.016f, 0.010f, -0.008f),
-        vignette = 0.22f,
-        grain = 0f,
-        chromaNoise = 0f,
-        bloom = 0.14f,
-        bloomThreshold = 0.80f,
-        bloomTint = floatArrayOf(1.0f, 0.90f, 0.70f),
-        softness = Look.NEUTRAL_SOFTNESS,
-        microContrast = 1f,
-        edgeSoftness = 0f,
-        aberration = 0f,
-    )
-
-    /**
-     * Bright, flattering portrait look for cafés, meals and travel: clean luminous skin with a
-     * warm-neutral balance, lips and cheeks lifted to a soft pink instead of sinking dark, open
-     * shadows (no hollow eye sockets), a sky that keeps its blue and detail, clear aqua sea and
-     * fresh lime greens. Low contrast and soft local contrast flatter skin; the cool cast and
-     * heavy vignette of the other looks are left out on purpose.
-     */
-    val FRESH = Preset(
-        id = "fresh", name = "FRESH",
-        exposure = 1.04f,
-        wb = floatArrayOf(1.02f, 1.0f, 0.98f),
-        mixer = floatArrayOf(
-            1.03f, -0.02f, -0.01f,
-            -0.01f, 1.02f, -0.01f,
-            -0.02f, 0.02f, 1.0f,
-        ),
-        hues = HueTune(
-            // lips and cheeks: lighter but still lively, so the blush survives
-            red = HueBand(hue = 3f, sat = 0.06f, lum = 0.05f),
-            // skin: brighter and cleaner, never muddy or grey
-            orange = HueBand(sat = 0.03f, lum = 0.04f),
-            yellow = HueBand(hue = -2f, sat = 0.02f, lum = 0.02f),
-            // fresh lime foliage
-            green = HueBand(hue = -5f, sat = 0.06f, lum = 0.02f),
-            // clear sea water
-            aqua = HueBand(sat = 0.15f, lum = 0.03f),
-            // sky: a touch deeper so it holds its blue next to bright skin
-            blue = HueBand(hue = 2f, sat = 0.12f, lum = -0.05f),
-            magenta = HueBand(sat = 0.04f, lum = 0.03f),
-        ),
-        contrast = 0.18f,
-        // < 1 lifts the mid-tones and the shadows together, which opens the eye area
-        gamma = 0.92f,
-        whitePoint = 1.0f,
-        blackLift = 0.022f,
-        // a hair under full white so skin and cloud highlights roll off instead of clipping
-        whiteLevel = 0.97f,
-        saturation = 1.10f,
-        shadowTint = floatArrayOf(0.012f, 0.006f, 0.0f),
-        highlightTint = floatArrayOf(0.004f, 0.003f, 0.0f),
-        vignette = 0.08f,
-        grain = 0f,
-        chromaNoise = 0f,
-        bloom = 0.12f,
-        bloomThreshold = 0.84f,
-        bloomTint = floatArrayOf(1.0f, 0.88f, 0.74f),
-        softness = Look.NEUTRAL_SOFTNESS,
-        microContrast = 1f,
-        edgeSoftness = 0f,
-        aberration = 0f,
-    )
 
     /**
      * A bright everyday digicam file straight off the card: high-key exposure, low contrast with
@@ -671,13 +440,66 @@ object Presets {
         aberration = 0f,
     )
 
-    val ALL = listOf(IXUS, FLASH, FLASH_PLUS, MEMORY, CYBER, FINEPIX, COOLPIX, EASYSHARE, FRESH, DIGI, MONO)
+    /**
+     * Ricoh GRD-inspired street look: crisp punchy contrast, deep clean blacks, restrained rich
+     * tones, and zero grain or softness so every edge stays razor-sharp.
+     */
+    val GRD = Preset(
+        id = "grd", name = "GRD",
+        vignette = 0.16f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        lut = Lut3D.loadResource("luts/grd_r.bin"),
+    )
+
+    /**
+     * Fujifilm Classic Negative-inspired film stock: nostalgic muted greens, warm crisp reds,
+     * and clean cool highlights without artificial noise or haze.
+     */
+    val FXN_R = Preset(
+        id = "fxn_r", name = "FXN-R",
+        vignette = 0.12f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        lut = Lut3D.loadResource("luts/fxnr_33.bin"),
+    )
+
+    /**
+     * Kodak Gold 200-inspired warm daylight look: lively golden midtones and glowing skin,
+     * keeping the input photo's native sharpness and cleanliness.
+     */
+    val GOLD = Preset(
+        id = "gold", name = "GOLD",
+        vignette = 0.10f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        lut = Lut3D.loadResource("luts/kodak_gold.bin"),
+    )
+
+    /**
+     * Fujifilm Superia 400 with **scene-adaptive LUT switching**: automatically picks daylight
+     * (`natural`), dim warm indoor (`indoor`), or real-flash (`flash`) colour grading so one
+     * look works cleanly across every lighting condition.
+     */
+    val SUPERIA = Preset(
+        id = "superia", name = "SUPERIA",
+        vignette = 0.10f,
+        softness = Look.NEUTRAL_SOFTNESS,
+        lut = Lut3D.loadResource("luts/superia_natural.bin"),
+        indoorLut = Lut3D.loadResource("luts/superia_indoor.bin"),
+        flashLut = Lut3D.loadResource("luts/superia_flash.bin"),
+    )
+
+    val ALL = listOf(IXUS, FLASH, FLASH_PLUS, GRD, FXN_R, GOLD, SUPERIA, MEMORY, CYBER, DIGI)
 
     fun byId(id: String?): Preset = ALL.firstOrNull { it.id == id } ?: IXUS
 
     /** Bakes every built-in look's [Preset.grade] on a background thread. Safe to call more than once. */
     fun warmUp() {
-        Thread({ ALL.forEach { it.grade } }, "look-bake").apply {
+        Thread({
+            ALL.forEach {
+                it.grade
+                it.indoorLut
+                it.flashLut
+            }
+        }, "look-bake").apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
         }.start()
@@ -693,5 +515,6 @@ object Presets {
         bloomThreshold = 0.80f,
         softness = Look.NEUTRAL_SOFTNESS,
         lut = lut,
+        isUserLut = true,
     )
 }

@@ -51,4 +51,23 @@ class Lut3DTest {
         val fast = time { for (i in 0 until n) { lut.sample8(i and 0xff, (i shr 3) and 0xff, (i shr 5) and 0xff, out); sink += out[0] } }
         println("LUT sampling, $n lookups: sample ${slow} ms, sample8 ${fast} ms (sink $sink)")
     }
+
+    @Test
+    fun builtInFilmLutsLoadAndSuperiaAdaptsToLighting() {
+        val builtIns = listOf(Presets.GRD, Presets.FXN_R, Presets.GOLD, Presets.SUPERIA)
+        for (p in builtIns) {
+            assertEquals("preset ${p.id} should be built-in", false, p.isUserLut)
+            assertEquals("LUT size 33 for ${p.id}", 33, p.grade.size)
+            assertEquals("no grain for ${p.id}", 0f, p.grain, 0f)
+        }
+        val look = Look(Presets.SUPERIA, smart = false)
+        val bright = IntArray(64 * 64) { 0xffd0d0d0.toInt() }
+        val dark = IntArray(64 * 64) { 0xff222222.toInt() }
+        val scBright = SceneAnalyzer.analyze(bright, 64, 64, look, flashFired = false)
+        val scDark = SceneAnalyzer.analyze(dark, 64, 64, look, flashFired = false)
+        val scFlash = SceneAnalyzer.analyze(bright, 64, 64, look, flashFired = true)
+        assertEquals(null, scBright.gradeLut)
+        assertEquals(Presets.SUPERIA.indoorLut, scDark.gradeLut)
+        assertEquals(Presets.SUPERIA.flashLut, scFlash.gradeLut)
+    }
 }

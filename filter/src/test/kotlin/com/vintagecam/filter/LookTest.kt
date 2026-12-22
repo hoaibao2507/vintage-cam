@@ -62,4 +62,22 @@ class LookTest {
             }
         }
     }
+
+    @Test
+    fun isoNoiseScalesAround400() {
+        val noisy = Preset(id = "noisy", name = "NOISY", grain = 0.04f, chromaNoise = 0.03f)
+        val base = Look(noisy)
+        assertEquals(1f, base.isoGrainScale(), 1e-5f)
+        assertEquals(1f, base.isoChromaScale(), 1e-5f)
+        assertEquals(1f, base.copy(iso = 400).isoGrainScale(), 1e-4f)
+        assertEquals(1f, base.copy(iso = 400).isoChromaScale(), 1e-4f)
+        val lo = base.copy(iso = 100)
+        val hi = base.copy(iso = 1600)
+        assertTrue(lo.isoGrainScale() < 0.7f)
+        assertTrue(lo.isoChromaScale() < 0.55f)
+        assertTrue(hi.isoGrainScale() > 1.7f)
+        assertTrue(hi.isoChromaScale() > 2.0f)
+        assertTrue(hi.grainAmount(2592) > base.grainAmount(2592))
+        assertTrue(lo.chromaAmount(2592) < base.chromaAmount(2592))
+    }
 }

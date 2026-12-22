@@ -92,13 +92,14 @@ internal class ShadowDenoise private constructor(
             }
         }
 
-        // 3×3 inner ring (both tight luma Base/Detail and chroma)
+        // 3×3 inner ring (tight luma speckle check + chroma denoising)
         tap(ym1 + xm1, 1f, true); tap(ym1 + x, 1f, true); tap(ym1 + xp1, 1f, true)
         tap(row + xm1, 1f, true);                         tap(row + xp1, 1f, true)
         tap(yp1 + xm1, 1f, true); tap(yp1 + x, 1f, true); tap(yp1 + xp1, 1f, true)
 
-        // Multi-scale outer ring (cardinal taps contribute to tight luma Base; diagonal chroma-only)
-        tap(ym2 + x, 0.85f, true); tap(yp2 + x, 0.85f, true); tap(row + xm2, 0.85f, true); tap(row + xp2, 0.85f, true)
+        // Multi-scale outer rings: CHROMA-ONLY so real luma textures (skin pores, eyelashes,
+        // hair strands, hat straw weave, knit fabric) keep 100 % of their original sharpness.
+        tap(ym2 + x, 0.85f, false); tap(yp2 + x, 0.85f, false); tap(row + xm2, 0.85f, false); tap(row + xp2, 0.85f, false)
         tap(ym2 + xm2, 0.6f, false); tap(ym2 + xp2, 0.6f, false); tap(yp2 + xm2, 0.6f, false); tap(yp2 + xp2, 0.6f, false)
 
         // Wide chroma-only taps for 8×8 / 16×16 JPEG chroma block smoothing
@@ -111,15 +112,16 @@ internal class ShadowDenoise private constructor(
         tap(ym3 + xm3, 0.45f, false); tap(ym3 + xp3, 0.45f, false)
         tap(yp3 + xm3, 0.45f, false); tap(yp3 + xp3, 0.45f, false)
 
-        // Base/Detail decomposition with soft coring on tiny 8-bit shadow grain while keeping 100% of real edges.
+        // Gentle deep-shadow luma speckle coring only (yc < 0.28): preserves 100 % of midtone
+        // facial/fabric detail while suppressing lifted 8-bit quantization snow in dark shadows.
         val yBase = sumY / wY
         val yDetail = yc - yBase
-        val darkWY = 1f - Scene.smoothstep(0.24f, 0.45f, yc)
-        val liftWY = Scene.smoothstep(1.25f, 2.8f, gain)
+        val darkWY = 1f - Scene.smoothstep(0.14f, 0.30f, yc)
+        val liftWY = Scene.smoothstep(1.60f, 3.20f, gain)
         val coringAmp = baseStrength * liftWY * darkWY
         val yOut = if (coringAmp > 0.01f) {
-            val noiseThr = 0.014f * coringAmp
-            val keep = 1f - coringAmp * (1f - Scene.smoothstep(noiseThr * 0.25f, noiseThr * 2.2f, abs(yDetail))) * 0.78f
+            val noiseThr = 0.010f * coringAmp
+            val keep = 1f - coringAmp * (1f - Scene.smoothstep(noiseThr * 0.25f, noiseThr * 2.0f, abs(yDetail))) * 0.42f
             (yBase + yDetail * keep).coerceIn(0f, 1f)
         } else yc
 
@@ -137,7 +139,7 @@ internal class ShadowDenoise private constructor(
         /** Luma ceiling (~0.65 sRGB) above which pixels are bright enough to skip denoising. */
         private const val MAX_LUMA_8 = 165
         private const val SIGMA_C = 0.085f
-        private const val SIGMA_Y = 0.042f
+        private const val SIGMA_Y = 0.022f
 
         private val WEIGHT_C = FloatArray(256) { d ->
             val x = d * INV255

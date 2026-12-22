@@ -34,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FlashOn
-import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -70,7 +69,6 @@ import com.vintagecam.app.camera.PhotoDeveloper
 import com.vintagecam.app.camera.SubjectFinder
 import com.vintagecam.app.camera.VintageCamera
 import com.vintagecam.app.settings.AppSettings
-import com.vintagecam.app.settings.JpegQuality
 import com.vintagecam.filter.DepthMap
 import com.vintagecam.filter.Preset
 import com.vintagecam.filter.SubjectMask
@@ -91,9 +89,9 @@ import kotlin.math.roundToInt
 private const val PREVIEW_SIDE = 1600
 /** Long side of the small per-look previews. */
 private const val THUMB_SIDE = 220
-/** Keep native resolution (up to 16 MP) and near-lossless JPEG quality when saving imported photos. */
-private const val IMPORT_MAX_SIDE = 4624
-private const val IMPORT_JPEG_QUALITY = 98
+/** Preserve full native photo resolution (up to 8K / 48 MP) and near-lossless JPEG quality on import. */
+private const val IMPORT_MAX_SIDE = 8192
+private const val IMPORT_JPEG_QUALITY = 99
 
 /**
  * Re-colouring photos from the gallery, in two steps. First the first picked photo is shown
@@ -118,13 +116,10 @@ fun ImportFlow(
     val scope = rememberCoroutineScope()
     val first = uris.first()
     var chosen by remember { mutableStateOf(startPreset) }
-    var keepSharpness by remember { mutableStateOf(true) }
     val intensities = remember { mutableStateMapOf<String, Float>() }
     val chosenIntensity = intensities[chosen.id] ?: settings.intensityFor(chosen.id)
-    val chosenLook = remember(chosen, chosenIntensity, settings, keepSharpness) {
-        settings.look(chosen).copy(intensity = chosenIntensity).let {
-            if (keepSharpness) it.keepOriginalSharpness() else it
-        }
+    val chosenLook = remember(chosen, chosenIntensity, settings) {
+        settings.look(chosen).copy(intensity = chosenIntensity).keepOriginalSharpness()
     }
     val hasFlash = chosen.flashRelight > 0f || chosen.flash > 0f
     var aim by remember(first) { mutableStateOf<Offset?>(null) }
@@ -197,7 +192,7 @@ fun ImportFlow(
                 withContext(Dispatchers.Default) {
                     runCatching {
                         PhotoDeveloper.previewImport(
-                            context, first, small, settings.look(p), null,
+                            context, first, small, settings.look(p).keepOriginalSharpness(), null,
                             cachedMask = mask, depths = depths, cachedDepth = depth,
                         )
                     }.getOrNull()
@@ -214,15 +209,10 @@ fun ImportFlow(
 
     fun start() {
         val look = chosenLook
-        // Preserve native photo resolution (up to 16 MP) on gallery imports instead of downscaling
-        // to the camera capture setting, and save near-lossless unless the user explicitly asked
-        // for retro OLD compression on a non-FLASH+ look.
+        // Always preserve native photo resolution (up to 8K) and near-lossless JPEG quality on
+        // gallery imports, with native sharpness and zero grain/bloom haze.
         val longSide = max(settings.resolution.longSide, IMPORT_MAX_SIDE)
-        val quality = if (!keepSharpness && settings.jpeg == JpegQuality.OLD && chosen.flashRelight <= 0f) {
-            settings.jpeg.value
-        } else {
-            max(settings.jpeg.value, IMPORT_JPEG_QUALITY)
-        }
+        val quality = max(settings.jpeg.value, IMPORT_JPEG_QUALITY)
         val saveTo = settings.saveTo
         val curAim = if (hasFlash) aim else null
         job = scope.launch {
@@ -389,7 +379,7 @@ fun ImportFlow(
                 }
             }
 
-            // strength slider & keep-original-sharpness chip for fine-tuning on the imported picture
+            // strength slider for fine-tuning on the imported picture (always keeps original sharpness)
             if (!working) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 2.dp),
@@ -405,24 +395,6 @@ fun ImportFlow(
                         "${(chosenIntensity * 100).roundToInt()}%",
                         style = Spec.copy(color = Accent, textAlign = TextAlign.End),
                         modifier = Modifier.width(42.dp),
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    GlassChip(
-                        "Giữ nét gốc",
-                        icon = Icons.Outlined.HighQuality,
-                        active = keepSharpness,
-                    ) { keepSharpness = !keepSharpness }
-                    Text(
-                        if (keepSharpness) "Chỉ chỉnh màu, giữ nguyên độ nét" else "Áp kèm ánh sáng glow & nét của tông",
-                        style = UiCaption,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
                     )
                 }
             }

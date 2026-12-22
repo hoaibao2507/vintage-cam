@@ -13,6 +13,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.vintagecam.app.settings.AspectRatio
 import com.vintagecam.filter.DateStamp
 import com.vintagecam.filter.DepthMap
+import com.vintagecam.filter.GuidedFilter
 import com.vintagecam.filter.Look
 import com.vintagecam.filter.Scene
 import com.vintagecam.filter.SceneAnalyzer
@@ -108,8 +109,11 @@ object PhotoDeveloper {
         depths: DepthFinder? = null,
         cachedDepth: DepthMap? = null,
     ): Scene {
-        if (!look.smart && (flashFired || (look.flashAmount <= 0f && look.relightAmount <= 0f))) return Scene.NONE
-        val mask = cachedMask ?: subjects?.find(bitmap)
+        val hasAdaptiveLut = look.preset.indoorLut != null || look.preset.flashLut != null
+        if (!look.smart && !hasAdaptiveLut && (flashFired || (look.flashAmount <= 0f && look.relightAmount <= 0f))) return Scene.NONE
+        val mask = cachedMask ?: if (look.smart || (!flashFired && (look.flashAmount > 0f || look.relightAmount > 0f))) {
+            subjects?.find(bitmap)
+        } else null
         val depth = cachedDepth ?: if (!flashFired && look.relightAmount > 0f) depths?.find(bitmap) else null
         // the statistics are sampled sparsely anyway: a small copy is plenty
         val s = min(1f, SCENE_SIDE.toFloat() / max(bitmap.width, bitmap.height))
@@ -142,13 +146,67 @@ object PhotoDeveloper {
     ): Bitmap {
         val w = bitmap.width
         val h = bitmap.height
+        val seed = System.nanoTime().toInt()
+        // Use Offscreen OpenGL ES 3.0 + PBO (with optional RGBA16F intermediate & glow/halation,
+        // RGB-guided MODNet matte, and Depth Anything V2 686×518 depth/normal relighting) for large
+        // still & import renders; falls back cleanly to CPU VintageEngine when tone curves need
+        // pre-application or GL fails.
+        val canUseGpu = tone == null && w * h >= 400_000
+        if (canUseGpu) {
+            val mask = scene.mask
+            var guidedBytes: ByteArray? = null
+            if (mask != null && (scene.relight > 0f || scene.flash > 0f)) {
+                val px = IntArray(w * h)
+                bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                val isHighResMatte = max(mask.w, mask.h) >= 480
+                guidedBytes = if (isHighResMatte) {
+                    GuidedFilter.refineToBytes(
+                        px, w, h, parallel = true,
+                        radius = max(4, min(w, h) / 145),
+                        eps = 0.0018f,
+                        lo = 0.08f,
+                        hi = 0.92f,
+                    ) { u, v -> mask.sample(u, v) }
+                } else {
+                    val dMap = if (scene.relight > 0f) scene.depth else null
+                    GuidedFilter.refineToBytes(px, w, h, parallel = true) { u, v ->
+                        val base = mask.sample(u, v)
+                        if (dMap != null && base > 0.03f) {
+                            val dz = dMap.sample(u, v)
+                            val edgeGate = Scene.depthForegroundGate(dz, scene.subjectZ)
+                            val certainty = Scene.smoothstep(0.50f, 0.85f, base)
+                            val uncertainGated = edgeGate + (1f - edgeGate) * certainty
+                            val farHole = Scene.smoothstep(
+                                max(0f, scene.subjectZ - 0.44f),
+                                max(0.02f, scene.subjectZ - 0.26f),
+                                dz,
+                            )
+                            base * uncertainGated * farHole
+                        } else base
+                    }
+                }
+            }
+            val gpuOut = CaptureGlRenderer.process(
+                bitmap, look, scene, seed,
+                guidedMask = guidedBytes, guidedW = w, guidedH = h,
+            )
+            if (gpuOut != null) {
+                bitmap.recycle()
+                if (stamp == null) return gpuOut
+                val px = IntArray(w * h)
+                gpuOut.getPixels(px, 0, w, 0, 0, w, h)
+                gpuOut.recycle()
+                DateStamp.draw(px, w, h, stamp.first, stamp.second)
+                return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+            }
+        }
         val px = IntArray(w * h)
         bitmap.getPixels(px, 0, w, 0, 0, w, h)
         bitmap.recycle()
 
         tone?.let { ToneMatch.apply(px, it) }
 
-        VintageEngine.process(px, w, h, look, seed = System.nanoTime().toInt(), parallel = true, scene = scene)
+        VintageEngine.process(px, w, h, look, seed = seed, parallel = true, scene = scene)
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }
 
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
@@ -219,14 +277,16 @@ object PhotoDeveloper {
         // The original's real time: stamped on the picture (unless the user picked a custom date)
         // and kept in the saved file's EXIF, so the copy sorts next to the original in any gallery.
         val original = exifDateTime(context, uri)
+        val iso = exifIso(context, uri)
+        val isoLook = if (iso > 0 && look.iso <= 0) look.copy(iso = iso) else look
         // Explicit flash relight on an import always runs even if EXIF says a weak fill flash fired.
-        val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
+        val fired = if (isoLook.relightAmount > 0f) false else exifFlashFired(context, uri)
         val scene = sceneOf(
-            argb, look, null, subjects, flashFired = fired,
+            argb, isoLook, null, subjects, flashFired = fired,
             cachedMask = cachedMask, aimX = aimX, aimY = aimY, depths = depths, cachedDepth = cachedDepth,
         )
         return develop(
-            context, argb, look, importStamp(stamp, original), jpegQuality, folder,
+            context, argb, isoLook, importStamp(stamp, original), jpegQuality, folder,
             prefix = IMPORT_PREFIX, taken = original ?: LocalDateTime.now(), scene = scene,
         )
     }
@@ -249,12 +309,14 @@ object PhotoDeveloper {
         cachedDepth: DepthMap? = null,
     ): Bitmap {
         val copy = base.copy(Bitmap.Config.ARGB_8888, true)
-        val fired = if (look.relightAmount > 0f) false else exifFlashFired(context, uri)
+        val iso = exifIso(context, uri)
+        val isoLook = if (iso > 0 && look.iso <= 0) look.copy(iso = iso) else look
+        val fired = if (isoLook.relightAmount > 0f) false else exifFlashFired(context, uri)
         val scene = sceneOf(
-            copy, look, null, subjects, flashFired = fired,
+            copy, isoLook, null, subjects, flashFired = fired,
             cachedMask = cachedMask, aimX = aimX, aimY = aimY, depths = depths, cachedDepth = cachedDepth,
         )
-        return render(copy, look, importStamp(stamp, exifDateTime(context, uri)), scene = scene)
+        return render(copy, isoLook, importStamp(stamp, exifDateTime(context, uri)), scene = scene)
     }
 
     /** The date imprint of an imported photo: its own day, unless the user picked a date. */
@@ -267,9 +329,39 @@ object PhotoDeveloper {
     /** File-name prefix of re-coloured imports (shots use "VC"). */
     const val IMPORT_PREFIX = "VC_EDIT"
 
-    /** A gallery picture, upright, in sRGB ARGB_8888, with a long side of at most [longSide]. */
+    /**
+     * A gallery picture, upright, in sRGB `ARGB_8888`, with a long side of at most [longSide].
+     * For Adobe DNG / RAW files, decodes via `LINEAR_EXTENDED_SRGB` (`RGBA_F16` when supported)
+     * and applies a gentle filmic highlight roll-off to recover super-white headroom (> 1.0)
+     * before converting to sRGB.
+     */
     fun decodeImport(context: Context, uri: Uri, longSide: Int): Bitmap {
         val resolver = context.contentResolver
+        val isRaw = isDngUri(context, uri)
+        if (isRaw) {
+            runCatching {
+                val f16 = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setMemorySizePolicy(ImageDecoder.MEMORY_POLICY_DEFAULT)
+                    decoder.setTargetColorSpace(
+                        android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.LINEAR_EXTENDED_SRGB),
+                    )
+                    val size = info.size
+                    val s = longSide.toFloat() / max(size.width, size.height)
+                    if (s < 1f) {
+                        decoder.setTargetSize(max(1, (size.width * s).roundToInt()), max(1, (size.height * s).roundToInt()))
+                    }
+                }
+                if (f16.config == Bitmap.Config.RGBA_F16) {
+                    val developed = developLinearF16ToSrgb(f16)
+                    f16.recycle()
+                    return developed
+                }
+                val out = if (f16.config == Bitmap.Config.ARGB_8888) f16
+                else f16.copy(Bitmap.Config.ARGB_8888, false).also { f16.recycle() }
+                return out
+            }.onFailure { Log.w(TAG, "Linear DNG decode failed, falling back to sRGB", it) }
+        }
         // ImageDecoder applies the EXIF orientation for us.
         val src = ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
@@ -284,6 +376,60 @@ object PhotoDeveloper {
         return if (src.config == Bitmap.Config.ARGB_8888) src
         else src.copy(Bitmap.Config.ARGB_8888, false).also { src.recycle() }
     }
+
+    private fun isDngUri(context: Context, uri: Uri): Boolean {
+        val mime = runCatching { context.contentResolver.getType(uri)?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        if (mime.contains("dng") || mime.contains("raw")) return true
+        val path = uri.lastPathSegment?.lowercase(Locale.US).orEmpty()
+        return path.endsWith(".dng")
+    }
+
+    /**
+     * Converts a `LINEAR_EXTENDED_SRGB` `RGBA_F16` bitmap (with real highlight values > 1.0) into
+     * `ARGB_8888` sRGB using a smooth linear shoulder so skies/highlights roll off instead of
+     * hard-clipping at 1.0.
+     */
+    private fun developLinearF16ToSrgb(src: Bitmap): Bitmap {
+        val w = src.width; val h = src.height
+        val rowBytes = src.rowBytes
+        val buf = java.nio.ByteBuffer.allocateDirect(rowBytes * h).order(java.nio.ByteOrder.nativeOrder())
+        src.copyPixelsToBuffer(buf)
+        val out = IntArray(w * h)
+        val knee = 0.72f
+        val head = 1f - knee
+        for (y in 0 until h) {
+            val rowOff = y * rowBytes
+            val dstRow = y * w
+            for (x in 0 until w) {
+                val off = rowOff + x * 8
+                val r = android.util.Half.toFloat(buf.getShort(off)).coerceAtLeast(0f)
+                val g = android.util.Half.toFloat(buf.getShort(off + 2)).coerceAtLeast(0f)
+                val b = android.util.Half.toFloat(buf.getShort(off + 4)).coerceAtLeast(0f)
+                val top = max(r, max(g, b))
+                val k = if (top > knee) {
+                    val d = top - knee
+                    (knee + (d * head) / (d + head * 1.15f)) / top
+                } else 1f
+                val sr = (Scene.toSrgb((r * k).coerceIn(0f, 1f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val sg = (Scene.toSrgb((g * k).coerceIn(0f, 1f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                val sb = (Scene.toSrgb((b * k).coerceIn(0f, 1f)) * 255f + 0.5f).toInt().coerceIn(0, 255)
+                out[dstRow + x] = (0xff shl 24) or (sr shl 16) or (sg shl 8) or sb
+            }
+        }
+        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Reads the sensor ISO from EXIF (0 if missing or invalid). */
+    fun exifIso(exif: ExifInterface): Int =
+        exif.getAttributeInt(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0)
+            .takeIf { it > 0 }
+            ?: exif.getAttributeInt(ExifInterface.TAG_ISO_SPEED, 0)
+                .takeIf { it > 0 }
+            ?: 0
+
+    private fun exifIso(context: Context, uri: Uri): Int = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input -> exifIso(ExifInterface(input)) } ?: 0
+    }.getOrDefault(0)
 
     /** Whether the photo's EXIF says the flash fired. */
     private fun exifFlashFired(context: Context, uri: Uri): Boolean = runCatching {

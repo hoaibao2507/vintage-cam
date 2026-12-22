@@ -27,6 +27,11 @@ class ShaderCompileTest {
         link("blur", GlViewfinder.BLUR_VERTEX_SHADER, GlViewfinder.BLUR_FRAGMENT_SHADER)
     }
 
+    @Test
+    fun captureProgramCompilesAndLinks() {
+        link("capture", CaptureGlRenderer.CAPTURE_VERTEX_SHADER, CaptureGlRenderer.CAPTURE_FRAGMENT_SHADER)
+    }
+
     private fun link(name: String, vertex: String, fragment: String) {
         val tool = validator()
         if (tool == null) {

@@ -1,0 +1,3 @@
+The binary 3D LUT files in this directory (`*.bin`, 1-byte size + N³×3 uint8 RGB)
+are derived from `.cube` LUT files in https://github.com/ganjmeng/dazz-retro-camera
+(Copyright (c) 2026 DAZZ Team), redistributed under the MIT License.
