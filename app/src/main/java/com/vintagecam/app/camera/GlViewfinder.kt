@@ -1353,8 +1353,8 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float effInGain = gain;
     if (gain > 1.0 && w > 0.0) {
         float sk = skinW(c);
-        float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.80 * sk);
-        float albedoLift = smoothstep(0.012 * darkScale, 0.082 * darkScale, lMax);
+        float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.62 * sk);
+        float albedoLift = smoothstep(0.009 * darkScale, 0.068 * darkScale, lMax);
         float rawLift = (gain - 1.0) * albedoLift;
         float hlExcess = max(0.0, lMax - 0.14);
         float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * rawLift));
@@ -1389,13 +1389,13 @@ vec3 enhanceSkin(vec3 c, float personW) {
         float sw = skinW(c) * personW;
         if (sw > 0.001) {
             float l = luma(c);
-            float mid = 1.0 - smoothstep(0.58, 0.88, l);
+            float mid = 1.0 - smoothstep(0.68, 0.92, l);
             float w = sw * fresh * mid;
-            c.r += w * (0.046 * (1.0 - l) + 0.014);
-            c.g += w * (0.014 * (1.0 - l));
-            c.b += w * (0.016 * (1.0 - l) + 0.002);
+            c.r += w * (0.056 * (1.0 - l) + 0.022);
+            c.g += w * (0.026 * (1.0 - l) + 0.006);
+            c.b += w * (0.022 * (1.0 - l) + 0.003);
             float l2 = luma(c);
-            c = mix(vec3(l2), c, 1.0 + 0.12 * w);
+            c = mix(vec3(l2), c, 1.0 + 0.18 * w);
         }
     }
     return c;

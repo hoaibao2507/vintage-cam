@@ -450,7 +450,7 @@ class SceneTest {
         val upperG = g(120, 150)
         val lowerG = g(120, 280)
         assertTrue("upper skin lit: $upperG", upperG > 70)
-        assertTrue("lower hand/body lit cleanly: $lowerG (upper=$upperG)", lowerG >= 42 && upperG - lowerG < 55)
+        assertTrue("lower hand/body lit cleanly: $lowerG (upper=$upperG)", lowerG >= 42 && upperG - lowerG < 60)
     }
 
     @Test

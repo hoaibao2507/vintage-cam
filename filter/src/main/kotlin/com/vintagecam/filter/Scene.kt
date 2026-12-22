@@ -373,13 +373,14 @@ class Scene(
             if (useSmoothBase) {
                 // Smooth low-frequency illumination reference (mask-weighted Retinex base).
                 val lRef = if (lBase >= 0f) lBase else lMax
-                // Reflectance-safe dark-material guard: black hair & dark navy fabric keep deep,
-                // silky, noise-free black in day/dusk/indoor shots, while deeply shadowed warm skin
-                // (e.g. shaded hands or faces) and true pitch-dark night shots still open cleanly.
-                val skDark = skin(toSrgb(lr), toSrgb(lg), toSrgb(lb))
-                val darkScale = (1f - 0.68f * nightAmt) * (1f - 0.80f * skDark)
-                val darkLo = 0.012f * darkScale
-                val darkHi = 0.082f * darkScale
+                // Cliff-free dark-material guard: black hair & dark navy fabric stay silky-black,
+                // while shadowed skin (even cool-bounced pixels where g ≈ b or b ≈ r) opens
+                // smoothly without sharp JPEG-block black streaks.
+                val srD = toSrgb(lr); val sgD = toSrgb(lg); val sbD = toSrgb(lb)
+                val skDark = max(skin(srD, sgD, sbD), skinBroad(srD, sgD, sbD))
+                val darkScale = (1f - 0.68f * nightAmt) * (1f - 0.72f * skDark)
+                val darkLo = 0.009f * darkScale
+                val darkHi = 0.068f * darkScale
                 val albedoLift = smoothstep(darkLo, darkHi, lRef)
                 // Smooth highlight headroom: bright white blouses & sunlit fabric stay luminous
                 // and crisp (>= 1.0×, never darkened grey and never clipped flat).
@@ -401,10 +402,11 @@ class Scene(
                 }
                 flashFrac = ((gRim - 1.0f) / (gRim + 0.55f)).coerceIn(0f, 1f) * wSoft
             } else {
-                val skDark = skin(toSrgb(lr), toSrgb(lg), toSrgb(lb))
-                val darkScale = (1f - 0.68f * nightAmt) * (1f - 0.80f * skDark)
-                val darkLo = 0.012f * darkScale
-                val darkHi = 0.082f * darkScale
+                val srD = toSrgb(lr); val sgD = toSrgb(lg); val sbD = toSrgb(lb)
+                val skDark = max(skin(srD, sgD, sbD), skinBroad(srD, sgD, sbD))
+                val darkScale = (1f - 0.68f * nightAmt) * (1f - 0.72f * skDark)
+                val darkLo = 0.009f * darkScale
+                val darkHi = 0.068f * darkScale
                 val albedoLift = smoothstep(darkLo, darkHi, lMax)
                 effInGain = if (gain > 1.0f && tight > 0f) {
                     val rawLift = (gain - 1.0f) * albedoLift * dirMask
@@ -460,10 +462,9 @@ class Scene(
                     var sR = lr * mEff + cEff
                     var sG = lg * mEff + cEff * gCh
                     var sB = lb * mEff + cEff * bCh
-                    // Keep gentle skin chroma balance (avoid over-amplifying golden/yellow cast
-                    // on tan skin or straw hats while preserving healthy rosy warmth).
+                    // Keep lively healthy skin blush (purple-free thanks to the soft B ceiling below).
                     val sLum = 0.2126f * sR + 0.7152f * sG + 0.0722f * sB
-                    val satKeep = 1f + 0.16f * skBroad * bright * veilGuard
+                    val satKeep = 1f + 0.22f * skBroad * bright * veilGuard
                     sR = max(0f, sLum + (sR - sLum) * satKeep)
                     sG = max(0f, sLum + (sG - sLum) * satKeep)
                     sB = max(0f, sLum + (sB - sLum) * satKeep)
@@ -499,9 +500,27 @@ class Scene(
                 val kR = targetTop / topOut
                 rOut *= kR; gOut *= kR; bOut *= kR
             }
-            out[0] = toSrgb(rOut)
-            out[1] = toSrgb(gOut)
-            out[2] = toSrgb(bOut)
+            var outR = toSrgb(rOut)
+            var outG = toSrgb(gOut)
+            var outB = toSrgb(bOut)
+            // Softly suppress unnatural blue-violet sky-bounce cast on relit skin (where B climbs
+            // above 0.90*G, turning subtle cheek sky reflections into bright lavender smudges).
+            // Blue/cyan clothing (r < b), white shirts (g/r >= 0.93), and berry/magenta lips
+            // (g/r < 0.56) are left untouched; healthy rosy skin (B/G <= 0.90) is also unchanged.
+            if (tight > 0.01f && outR > 0.10f) {
+                val skinTintMask = smoothstep(0.02f, 0.08f, outR - outB) *
+                    smoothstep(0.56f, 0.68f, outG / outR) *
+                    (1f - smoothstep(0.92f, 0.99f, outG / outR))
+                val bCeil = outG * 0.90f
+                val bEx = max(0f, outB - bCeil)
+                if (bEx > 0f && skinTintMask > 0.001f) {
+                    val bFixed = bCeil + bEx * 0.14f
+                    outB += (bFixed - outB) * skinTintMask * tight * 0.90f
+                }
+            }
+            out[0] = outR
+            out[1] = outG
+            out[2] = outB
         }
 
         /**
@@ -579,15 +598,15 @@ class Scene(
                 val sw = skin(r, g, b) * personW
                 if (sw > 0.001f) {
                     val l = 0.299f * r + 0.587f * g + 0.114f * b
-                    val mid = 1f - smoothstep(0.58f, 0.88f, l)
+                    val mid = 1f - smoothstep(0.68f, 0.92f, l)
                     val w = sw * skinFresh * mid
-                    // Rosy-peach complexion lift (R highest, G restrained, B gently positive)
-                    // instead of yellow-orange (avoids sallow/jaundiced cast on tan skin).
-                    r += w * (0.046f * (1f - l) + 0.014f)
-                    g += w * (0.014f * (1f - l))
-                    b += w * (0.016f * (1f - l) + 0.002f)
+                    // Luminous rosy-peach complexion lift (brightens fair/tan skin cleanly while
+                    // adding healthy blush and keeping B <= G to avoid any purple/ashy cast).
+                    r += w * (0.056f * (1f - l) + 0.022f)
+                    g += w * (0.026f * (1f - l) + 0.006f)
+                    b += w * (0.022f * (1f - l) + 0.003f)
                     val l2 = 0.299f * r + 0.587f * g + 0.114f * b
-                    val satBoost = 1f + 0.12f * w
+                    val satBoost = 1f + 0.18f * w
                     r = l2 + (r - l2) * satBoost
                     g = l2 + (g - l2) * satBoost
                     b = l2 + (b - l2) * satBoost
@@ -613,18 +632,21 @@ class Scene(
         }
 
         /**
-         * Broad, blotch-free skin/blush weight for additive flash fill: catches cool-shaded
-         * cheeks, pink blush, and dark tan skin under hats that strict [skin] rejects at the rim.
+         * Broad, C1-smooth skin/blush weight for additive flash fill and dark-shadow protection:
+         * covers cool sky-bounced cheeks, pink blush, shaded necks (g ≈ b or b ≈ r), and tan skin
+         * with zero hard channel-order cliffs, while rejecting blue clothing, foliage, and black hair.
          */
         fun skinBroad(r: Float, g: Float, b: Float): Float {
-            if (r <= 0.04f || r < b) return 0f
+            if (r <= 0.04f) return 0f
             val d = r - b
-            val hue = if (d > 1e-4f) (g - b) / d else 0.5f
-            val sat = d / r
-            return band(hue, -0.35f, 0.08f, 0.78f, 1.05f) *
-                band(sat, 0.02f, 0.10f, 0.68f, 0.90f) *
-                smoothstep(0.002f, 0.020f, d + max(0f, r - g)) *
-                smoothstep(0.04f, 0.16f, r)
+            val warmOrNeutral = smoothstep(-0.055f, 0.025f, d)
+            val hue = (g - b) / max(d, 0.004f)
+            val sat = max(0f, d) / r
+            val warmHue = band(hue, -0.40f, 0.08f, 0.78f, 1.05f) * (1f - smoothstep(0.68f, 0.90f, sat))
+            val coolCheck = 1f - smoothstep(0.015f, 0.075f, g - r)
+            val useWarm = smoothstep(0.008f, 0.030f, d)
+            val chromaOk = coolCheck + (warmHue - coolCheck) * useWarm
+            return warmOrNeutral * chromaOk * smoothstep(0.06f, 0.18f, r)
         }
 
         private fun band(x: Float, a: Float, b: Float, c: Float, d: Float): Float =
@@ -668,14 +690,14 @@ object SceneAnalyzer {
     private const val METER_BINS = 256
 
     /** Skin fill-flash: share of the skin's own illumination kept (the rest is replaced by flash fill). */
-    private const val SKIN_FILL_M = 1.62f
+    private const val SKIN_FILL_M = 1.75f
 
     /** Target brightest-channel level of the median skin (linear) = gain · median^pow, clamped. */
-    private const val SKIN_TARGET_GAIN = 0.96f
+    private const val SKIN_TARGET_GAIN = 1.04f
     private const val SKIN_TARGET_POW = 0.39
-    private const val SKIN_TARGET_MIN = 0.37f
-    private const val SKIN_TARGET_MAX = 0.59f
-    private const val SKIN_FILL_MAX_C = 0.26f
+    private const val SKIN_TARGET_MIN = 0.42f
+    private const val SKIN_TARGET_MAX = 0.64f
+    private const val SKIN_FILL_MAX_C = 0.29f
 
     /**
      * @param mask person mask of the picture, if a segmentation model found one.
@@ -898,10 +920,10 @@ object SceneAnalyzer {
                     }
                 }
                 if (sr > 1e-6) {
-                    // Bias measured backlit skin reflectance along the rosy-pink axis (trim G
-                    // gently, keep B balanced) — healthy rosy cheeks without yellow or salmon hats.
-                    skinChromaG = ((sg / sr).toFloat() * 0.90f).coerceIn(0.45f, 0.94f)
-                    skinChromaB = ((sb / sr).toFloat() * 0.96f).coerceIn(0.35f, 0.92f)
+                    // Preserve clean luminance (G carries 71.5% of perceived brightness so tan skin
+                    // glows bright & creamy instead of muddy terracotta) with balanced B for rosy health.
+                    skinChromaG = ((sg / sr).toFloat() * 1.00f).coerceIn(0.60f, 0.94f)
+                    skinChromaB = ((sb / sr).toFloat() * 1.08f).coerceIn(0.45f, 0.88f)
                 }
             }
         }

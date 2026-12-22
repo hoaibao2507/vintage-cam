@@ -264,6 +264,7 @@ internal object CaptureGlRenderer {
         val useGlow = bloom > 0f && blurProgram != 0
         val useHalation = useGlow && scene.relight > 0f && min(w, h) >= 32
         val basePx = max(6f, min(w, h) * 0.04f)
+        val denoisePx = max(2f, min(w, h) * 0.0032f)
         val spPx = max(3f, min(w, h) / 220f)
 
         GLES20.glUseProgram(program)
@@ -297,6 +298,7 @@ internal object CaptureGlRenderer {
         GLES20.glUniform2f(u("uBlurStep"), softR / w, softR / h)
         GLES20.glUniform2f(u("uMicroStep"), microPx / w, microPx / h)
         GLES20.glUniform2f(u("uBaseStep"), basePx / w, basePx / h)
+        GLES20.glUniform2f(u("uDenoiseStep"), denoisePx / w, denoisePx / h)
         GLES20.glUniform2f(u("uSpecStep"), spPx / w, spPx / h)
         GLES20.glUniform1f(u("uSkinGuard"), scene.skinGuard)
         GLES20.glUniform1f(u("uKnee"), scene.knee)
@@ -644,6 +646,7 @@ uniform float uMicroK;
 uniform vec2 uBlurStep;
 uniform vec2 uMicroStep;
 uniform vec2 uBaseStep;
+uniform vec2 uDenoiseStep;
 uniform vec2 uSpecStep;
 uniform vec2 uDownStep;
 uniform float uSkinGuard;
@@ -715,14 +718,17 @@ float skinW(vec3 c) {
          * smoothstep(0.01, 0.025, d) * smoothstep(0.08, 0.22, c.r);
 }
 float skinBroad(vec3 c) {
-    if (c.r <= 0.04 || c.r < c.b) return 0.0;
+    if (c.r <= 0.04) return 0.0;
     float d = c.r - c.b;
-    float hue = d > 0.0001 ? (c.g - c.b) / d : 0.5;
-    float sat = d / c.r;
-    return smoothstep(-0.35, 0.08, hue) * (1.0 - smoothstep(0.78, 1.05, hue))
-         * smoothstep(0.02, 0.10, sat) * (1.0 - smoothstep(0.68, 0.90, sat))
-         * smoothstep(0.002, 0.020, d + max(0.0, c.r - c.g))
-         * smoothstep(0.04, 0.16, c.r);
+    float warmOrNeutral = smoothstep(-0.055, 0.025, d);
+    float hue = (c.g - c.b) / max(d, 0.004);
+    float sat = max(0.0, d) / c.r;
+    float warmHue = smoothstep(-0.40, 0.08, hue) * (1.0 - smoothstep(0.78, 1.05, hue))
+                  * (1.0 - smoothstep(0.68, 0.90, sat));
+    float coolCheck = 1.0 - smoothstep(0.015, 0.075, c.g - c.r);
+    float useWarm = smoothstep(0.008, 0.030, d);
+    float chromaOk = mix(coolCheck, warmHue, useWarm);
+    return warmOrNeutral * chromaOk * smoothstep(0.06, 0.18, c.r);
 }
 
 // Smooth cliff-gated surface normal from high-res monocular inverse depth (Depth Anything V2).
@@ -806,6 +812,42 @@ vec3 relightAt(vec3 c, vec2 uv) {
     vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
     float lMax = max(lin.r, max(lin.g, lin.b));
     float flashIrr = uRelightIntrinsic.x;
+    bool useSmoothBase = flashIrr > 0.001 && w > 0.001;
+
+    // Fast dual-radius bilateral shadow-chroma denoise (GPU equivalent of ShadowDenoise):
+    // wipes out 8x8/16x16 JPEG chroma blocks on shaded cheeks, temples, necks & shoulders
+    // before relight/skin detection while preserving 100% of fine luma detail and dark hair edges.
+    vec3 cClean = c;
+    if (useSmoothBase && lMax < 0.14) {
+        float lc0 = luma(c);
+        vec3 acc = c;
+        float wAcc = 1.0;
+        vec2 d1 = uDenoiseStep;
+        vec2 d2 = uDenoiseStep * 1.9;
+        vec2 dOff[8] = vec2[8](
+            vec2( d1.x,  d1.y), vec2( d1.x, -d1.y),
+            vec2(-d1.x,  d1.y), vec2(-d1.x, -d1.y),
+            vec2( d2.x,  0.0),  vec2(-d2.x,  0.0),
+            vec2( 0.0,   d2.y), vec2( 0.0,  -d2.y)
+        );
+        for (int i = 0; i < 8; i++) {
+            vec3 sn = texture(uSrc, uv + dOff[i]).rgb;
+            float dl = luma(sn) - lc0;
+            float bw = exp(-(dl * dl) / 0.0038);
+            acc += sn * bw;
+            wAcc += bw;
+        }
+        cClean = acc / wAcc;
+        float shadowW = 1.0 - smoothstep(0.06, 0.14, lMax);
+        vec3 linClean = max(pow(max(cClean, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
+        float lC = max(dot(linClean, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
+        float lO = max(dot(lin, vec3(0.2126, 0.7152, 0.0722)), 0.0001);
+        float lTarget = mix(lO, lC, 0.28 * (1.0 - smoothstep(0.008, 0.045, lMax)));
+        vec3 linDen = linClean * (lTarget / lC);
+        lin = mix(lin, linDen, shadowW);
+        lMax = max(lin.r, max(lin.g, lin.b));
+    }
+
     float side = dot(p - s, uLightDir.xy) / max(0.05, uSubject.z);
     float dirMask = (uLightDir.z > 0.01 && w > 0.0)
         ? 1.0 - 0.10 * uLightDir.z * smoothstep(-0.20, 0.60, side)
@@ -820,14 +862,14 @@ vec3 relightAt(vec3 c, vec2 uv) {
     }
     float shade = ndotl >= 0.0 ? 1.0 + ((0.95 + 0.08 * ndotl) - 1.0) * w : 1.0;
 
-    float sk = skinW(c);
-    float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.80 * sk);
-    float darkLo = 0.012 * darkScale;
-    float darkHi = 0.082 * darkScale;
+    float sk = skinW(cClean);
+    float skDark = max(sk, skinBroad(cClean));
+    float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.72 * skDark);
+    float darkLo = 0.009 * darkScale;
+    float darkHi = 0.068 * darkScale;
     float lBase = lMax;
     float effInGain = gain;
     float flashFrac = 0.0;
-    bool useSmoothBase = flashIrr > 0.001 && w > 0.001;
     if (useSmoothBase) {
         float num = lMax;
         float den = 1.0;
@@ -891,7 +933,7 @@ vec3 relightAt(vec3 c, vec2 uv) {
             vec3 fillCol = vec3(1.0, 1.0 + (uSkinFill.z - 1.0) * skB, 1.0 + (uSkinFill.w - 1.0) * skB);
             vec3 sLin = lin * mEff + cEff * fillCol;
             float sLum = dot(sLin, vec3(0.2126, 0.7152, 0.0722));
-            float satKeep = 1.0 + 0.16 * skB * bright * veilGuard;
+            float satKeep = 1.0 + 0.22 * skB * bright * veilGuard;
             sLin = max(vec3(0.0), mix(vec3(sLum), sLin, satKeep));
             float sMax = max(sLin.r, max(sLin.g, sLin.b));
             float lim = 8.0 * max(lMax, 0.004);
@@ -935,7 +977,21 @@ vec3 relightAt(vec3 c, vec2 uv) {
         float rolled = knee + (dd * head) / (dd + head);
         outLin *= mix(topOut, rolled, w) / topOut;
     }
-    return pow(max(outLin, vec3(1e-5)), vec3(1.0 / 2.2));
+    vec3 outSrgb = pow(max(outLin, vec3(1e-5)), vec3(1.0 / 2.2));
+    // Softly suppress unnatural blue-violet sky-bounce cast on relit skin (mirrors Scene.relightPixel).
+    if (w > 0.01 && outSrgb.r > 0.10) {
+        float gr = outSrgb.g / outSrgb.r;
+        float skinTintMask = smoothstep(0.02, 0.08, outSrgb.r - outSrgb.b)
+                           * smoothstep(0.56, 0.68, gr)
+                           * (1.0 - smoothstep(0.92, 0.99, gr));
+        float bCeil = outSrgb.g * 0.90;
+        float bEx = max(0.0, outSrgb.b - bCeil);
+        if (bEx > 0.0 && skinTintMask > 0.001) {
+            float bFixed = bCeil + bEx * 0.14;
+            outSrgb.b += (bFixed - outSrgb.b) * skinTintMask * w * 0.90;
+        }
+    }
+    return outSrgb;
 }
 
 vec3 enhanceSkin(vec3 c, float personW) {
@@ -953,12 +1009,12 @@ vec3 enhanceSkin(vec3 c, float personW) {
         float sw = skinW(c) * personW;
         if (sw > 0.001) {
             float l = luma(c);
-            float w = sw * fresh * (1.0 - smoothstep(0.58, 0.88, l));
-            c.r += w * (0.046 * (1.0 - l) + 0.014);
-            c.g += w * (0.014 * (1.0 - l));
-            c.b += w * (0.016 * (1.0 - l) + 0.002);
+            float w = sw * fresh * (1.0 - smoothstep(0.68, 0.92, l));
+            c.r += w * (0.056 * (1.0 - l) + 0.022);
+            c.g += w * (0.026 * (1.0 - l) + 0.006);
+            c.b += w * (0.022 * (1.0 - l) + 0.003);
             float l2 = luma(c);
-            c = mix(vec3(l2), c, 1.0 + 0.12 * w);
+            c = mix(vec3(l2), c, 1.0 + 0.18 * w);
         }
     }
     return c;
