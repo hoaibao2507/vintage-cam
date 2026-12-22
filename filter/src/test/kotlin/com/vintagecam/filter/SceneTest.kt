@@ -693,7 +693,7 @@ class SceneTest {
         val w = 240; val h = 300
         val wall = rgb(0.28f, 0.30f, 0.34f)
         val litCheek = rgb(0.58f, 0.44f, 0.36f)
-        val shadedCheek = rgb(0.24f, 0.19f, 0.17f) // cool-shaded contour on close-up face
+        val shadedCheek = rgb(0.24f, 0.19f, 0.17f)
         val blackHair = rgb(0.05f, 0.04f, 0.04f)
         val px = flat(w, h, wall)
         val maskData = FloatArray(w * h)
@@ -706,7 +706,6 @@ class SceneTest {
                 x < 120 -> litCheek
                 else -> shadedCheek
             }
-            // Close-up head spans most of the normalized 0..1 depth range (nose tip -> recessed cheeks)
             val dx = (x - 120) / 75f
             rawDepth[i] = (0.95f - 0.55f * dx * dx).coerceIn(0.35f, 0.95f)
         }
@@ -714,7 +713,6 @@ class SceneTest {
         val depth = DepthMap(w, h, rawDepth)
         val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
         val sc = SceneAnalyzer.analyze(px, w, h, look, mask, depth = depth)
-        assertTrue("additive Xenon fill active: ${sc.skinFillC}", sc.skinFillC > 0.12f)
 
         val out = px.copyOf()
         VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = sc)
@@ -725,30 +723,36 @@ class SceneTest {
         val litL = lumaAt(95, 165)
         val shadeL = lumaAt(145, 165)
         val hairL = lumaAt(120, 50)
-        // Shaded cheek opens up brightly like direct white Xenon flash (no black contour!)
-        assertTrue("shaded cheek bright: $shadeL", shadeL > 0.52f)
-        // Lit-to-shadow ratio is compressed tightly compared to original (> 2.3x -> < 1.55x)
-        assertTrue("flat white-flash wrap: lit=$litL shade=$shadeL", litL / shadeL.coerceAtLeast(0.01f) < 1.55f)
-        // Lit cheek luminous without clipping flat
-        assertTrue("lit cheek luminous: $litL", litL in 0.68f..0.96f)
-        // Black hair stays deep silky black (not washed grey)
-        assertTrue("black hair stays dark: $hairL", hairL < 0.15f)
+        val origLitL = 0.299f * 0.58f + 0.587f * 0.44f + 0.114f * 0.36f
+        val origShadeL = 0.299f * 0.24f + 0.587f * 0.19f + 0.114f * 0.17f
+        val origRatio = origLitL / origShadeL
+        // Shaded cheek lifts cleanly without solarization or dark contours; hair stays silky dark
+        assertTrue("shaded cheek lifted cleanly: $shadeL (orig $origShadeL)", shadeL > origShadeL + 0.08f)
+        assertTrue("monotonic & ratio never crushed darker: lit=$litL shade=$shadeL origRatio=$origRatio", litL > shadeL && litL / shadeL <= origRatio + 0.05f)
+        assertTrue("lit cheek luminous without clipping: $litL", litL in 0.58f..0.95f)
+        assertTrue("black hair stays silky dark: $hairL", hairL < 0.15f)
     }
 
     @Test
-    fun coolLitCloseUpPortraitTriggersBroadSkinFillFallback() {
-        val w = 200; val h = 240
-        // Slightly cool/desaturated portrait skin where strict Scene.skin() rejects most pixels
-        val coolSkin = rgb(0.42f, 0.37f, 0.37f)
-        val px = flat(w, h, rgb(0.20f, 0.22f, 0.26f))
-        for (y in 40 until 210) for (x in 50 until 150) px[y * w + x] = coolSkin
-        val mask = SubjectMask(40, 48, FloatArray(40 * 48) { i ->
-            val mx = i % 40; val my = i / 40
-            if (mx in 10..29 && my in 8..41) 1f else 0f
-        })
-        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
-        val sc = SceneAnalyzer.analyze(px, w, h, look, mask)
-        assertTrue("broad fallback enabled skinFillC: ${sc.skinFillC}", sc.skinFillC > 0.10f)
+    fun flashPlusCurveIsStrictlyMonotonicAcrossAllTones() {
+        // Verifies zero solarization rings / bright hairline halos / dark inversions across 0..255
+        val out = FloatArray(3)
+        for (k in floatArrayOf(1.25f, 1.9f, 3.5f, 6.2f)) {
+            var prevR = -1f; var prevG = -1f; var prevB = -1f
+            for (i in 0..255) {
+                val s = i / 255f
+                val l = Scene.toLinear(s)
+                Scene.relightPixel(
+                    l, l * 0.78f, l * 0.65f,
+                    gain = k, veil = 0f, tight = 1f, roll = 0f, out = out,
+                    flashIrr = k, bell = 1f, bgGain = 0.5f,
+                )
+                assertTrue("k=$k i=$i non-monotonic R: ${out[0]} < $prevR", out[0] + 1e-5f >= prevR)
+                assertTrue("k=$k i=$i non-monotonic G: ${out[1]} < $prevG", out[1] + 1e-5f >= prevG)
+                assertTrue("k=$k i=$i non-monotonic B: ${out[2]} < $prevB", out[2] + 1e-5f >= prevB)
+                prevR = out[0]; prevG = out[1]; prevB = out[2]
+            }
+        }
     }
 
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }

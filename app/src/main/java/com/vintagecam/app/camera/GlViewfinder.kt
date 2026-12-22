@@ -1345,26 +1345,17 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float bell = exp(-0.5 * d * d);
     float lumIn = luma(c);
     float w = bell * (1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, lumIn));
-    float bg = uRelight.z;
-    float fg = uRelight.y * (0.96 + (0.04 + uRelight.w) * bell);
-    float gain = w <= 0.001 ? bg : (w >= 0.999 ? fg : bg * pow(fg / bg, w));
+    float bg = max(uRelight.z, 0.05);
+    float kBase = uRelightIntrinsic.x > 0.001 ? uRelightIntrinsic.x : max(1.0, uRelight.y);
+    float kSubj = clamp(kBase * (0.90 + 0.14 * bell), 1.0, 8.0);
     vec3 lin = max(pow(max(c, vec3(1e-5)), vec3(2.2)) - uRelightExtra.x * w, vec3(0.0));
-    float lMax = max(lin.r, max(lin.g, lin.b));
-    float effInGain = gain;
-    if (gain > 1.0 && w > 0.0) {
-        float sk = skinW(c);
-        float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.62 * sk);
-        float albedoLift = smoothstep(0.009 * darkScale, 0.068 * darkScale, lMax);
-        float rawLift = (gain - 1.0) * albedoLift;
-        float hlExcess = max(0.0, lMax - 0.14);
-        float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * rawLift));
-        effInGain = 1.0 + rawLift * hlTaper * w;
-    }
-    vec3 outLin = lin * effInGain;
+    vec3 fSubj = (kSubj * lin) / (1.0 + (kSubj - 1.0) * lin);
+    float wSoft = w * w * (3.0 - 2.0 * w);
+    vec3 outLin = mix(lin * bg, fSubj, wSoft);
     float topOut = max(outLin.r, max(outLin.g, outLin.b));
-    float knee = 0.84;
+    float knee = 0.86;
     if (w > 0.01 && topOut > knee) {
-        float head = 0.990 - knee;
+        float head = 0.992 - knee;
         float dd = topOut - knee;
         float rolled = knee + (dd * head) / (dd + head);
         outLin *= mix(topOut, rolled, w) / topOut;

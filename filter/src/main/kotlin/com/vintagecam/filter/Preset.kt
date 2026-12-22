@@ -282,13 +282,13 @@ object Presets {
             aqua = HueBand(sat = 0.0f),
             blue = HueBand(sat = 0.05f, lum = -0.04f),
         ),
-        // Crisp rich blacks & moody background drop while additive skin fill keeps faces bright white.
-        contrast = 0.20f,
-        gamma = 0.95f,
+        // Clean crisp direct Xenon look: velvety blacks, healthy skin colour, luminous highlights.
+        contrast = 0.22f,
+        gamma = 1.00f,
         whitePoint = 1.0f,
         blackLift = 0.002f,
-        whiteLevel = 0.994f,
-        saturation = 1.00f,
+        whiteLevel = 0.995f,
+        saturation = 1.02f,
         shadowTint = floatArrayOf(-0.001f, 0.0f, 0.003f),
         highlightTint = floatArrayOf(0.0f, 0.0f, 0.001f),
         vignette = 0.14f,

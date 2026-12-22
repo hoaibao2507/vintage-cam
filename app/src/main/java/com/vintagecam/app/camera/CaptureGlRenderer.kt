@@ -870,95 +870,24 @@ vec3 relightAt(vec3 c, vec2 uv) {
         ndotl = sh.x;
         if (uHighResDepth != 0) normalSpec = sh.y;
     }
-    float shade = ndotl >= 0.0 ? 1.0 + ((0.97 + 0.06 * ndotl) - 1.0) * w : 1.0;
+    float shade = ndotl >= 0.0 ? 0.97 + 0.06 * ndotl : 1.0;
 
-    float sk = skinW(cClean);
-    float skDark = max(sk, skinBroad(cClean));
-    float darkScale = (1.0 - 0.65 * uLightDir.w) * (1.0 - 0.80 * skDark);
-    float darkLo = 0.016 * darkScale;
-    float darkHi = 0.095 * darkScale;
-    float trueBlack = smoothstep(0.0025, 0.012, lMax);
-    float lBase = lMax;
-    float effInGain = gain;
-    float flashFrac = 0.0;
-    if (useSmoothBase) {
-        float num = lMax;
-        float den = 1.0;
-        vec2 bx = vec2(uBaseStep.x, 0.0);
-        vec2 by = vec2(0.0, uBaseStep.y);
-        vec2 offsets[8] = vec2[8](
-            bx, -bx, by, -by,
-            (bx + by) * 0.7, (bx - by) * 0.7,
-            (-bx + by) * 0.7, (-bx - by) * 0.7
-        );
-        for (int i = 0; i < 8; i++) {
-            vec3 sn = texture(uSrc, uv + offsets[i]).rgb;
-            float ln = pow(max(max(sn.r, max(sn.g, sn.b)), 1e-5), 2.2);
-            float dl = ln - lMax;
-            float wb = exp(-(dl * dl) / 0.056);
-            num += ln * wb;
-            den += wb;
-        }
-        lBase = num / den;
-        float albedoLift = smoothstep(darkLo, darkHi, lBase) * trueBlack;
-        float gPeak = max(1.0, flashIrr * (0.88 + 0.16 * bell) * dirMask);
-        float hlExcess = max(0.0, lBase - 0.14);
-        float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * (gPeak - 1.0)));
-        float gSubj = clamp((1.0 + (gPeak - 1.0) * albedoLift * hlTaper) * shade, 1.0, 7.2);
-        float wSoft = w * w * (3.0 - 2.0 * w);
-        float rimDrop = 1.0 - 0.10 * (1.0 - wSoft) * (1.0 - uLightDir.w * 0.6);
-        float gRim = 1.0 + (gSubj - 1.0) * rimDrop;
-        effInGain = w >= 0.999 ? gSubj : (w <= 0.001 ? bgLocal : bgLocal * pow(gRim / max(bgLocal, 0.05), wSoft));
-        flashFrac = clamp((gRim - 1.0) / (gRim + 0.55), 0.0, 1.0) * wSoft;
-    } else if (gain > 1.0 && w > 0.0) {
-        float albedoLift = smoothstep(darkLo, darkHi, lMax) * trueBlack;
-        float rawLift = (gain - 1.0) * albedoLift * dirMask;
-        float hlExcess = max(0.0, lMax - 0.14);
-        float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * rawLift));
-        float sGain = max(1.0, (1.0 + rawLift * hlTaper) * shade);
-        effInGain = 1.0 + (sGain - 1.0) * w;
-        flashFrac = clamp((effInGain - 1.0) / (effInGain + 0.55), 0.0, 1.0) * w;
-    }
+    // Single strictly monotonic per-channel rational Xenon curve (mirrors Scene.relightPixel):
+    //   f(c) = k·c / (1 + (k - 1)·c)
+    // Zero chroma/luma switching inside the face or hair — mathematically impossible to solarize,
+    // ring along a hairline, wash out irises/brows/hair, or paint dark contour blotches.
+    float kBase = flashIrr > 0.001 ? flashIrr : max(1.0, gain);
+    float kSubj = clamp(kBase * (0.90 + 0.14 * bell) * dirMask * shade, 1.0, 8.0);
+    float km1 = kSubj - 1.0;
+    vec3 fSubj = (kSubj * lin) / (1.0 + km1 * lin);
+
+    float wSoft = w * w * (3.0 - 2.0 * w);
+    vec3 bgCol = lin * max(bgLocal, 0.05);
+    vec3 outLin = mix(bgCol, fSubj, wSoft);
+
+    float flashFrac = clamp((kSubj - 1.0) / (kSubj + 0.65), 0.0, 1.0) * wSoft;
     vec3 tint = mix(vec3(1.0), uRelightTint, flashFrac);
-    vec3 outLin = lin * effInGain * tint;
-
-    // Additive white-balanced Xenon skin fill-flash (mirrors Scene.relightPixel): keeps true-black
-    // hair/pupils/lashes rich while opening shaded facial contours into luminous bright flash skin.
-    if (uSkinFill.y > 0.0 && w > 0.001) {
-        float lRef = max(lBase, 0.0001);
-        vec3 srgb0 = pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
-        float skB = skinBroad(srgb0);
-        float trueBlackF = smoothstep(0.0025, 0.013, lMax);
-        float darkGuard = trueBlackF * (
-            smoothstep(0.003, 0.024, lMax) * skB
-          + smoothstep(0.012, 0.058, lRef) * (1.0 - skB)
-        );
-        float bright = 1.0 - smoothstep(0.32, 0.68, lRef);
-        float sat0 = max(0.0, srgb0.r - srgb0.b) / max(srgb0.r, 0.01);
-        float skStrict = skinW(srgb0);
-        float skChroma = max(skStrict, skB * smoothstep(0.14, 0.26, sat0));
-        float notBlue = 1.0 - smoothstep(0.04, 0.14, srgb0.b - srgb0.r);
-        float wFill = skChroma * notBlue * darkGuard * bright;
-        if (wFill > 0.001) {
-            float mEff = 1.0 + (uSkinFill.x - 1.0) * bright;
-            float detail = useSmoothBase ? clamp(lMax / lRef, 0.86, 1.22) : 1.0;
-            float zf = dz >= 0.0 ? 1.0 + 0.09 * (clamp(dz - uSubjectZ, -0.24, 0.24) / 0.24) : 1.0;
-            float nf = ndotl >= 0.0 ? 0.88 + 0.12 * clamp(ndotl, 0.0, 1.0) : 1.0;
-            float fillScale = zf * nf * (0.93 + 0.07 * bell);
-            float veilGuard = smoothstep(0.006, 0.050, lRef);
-            float cEff = uSkinFill.y * fillScale * bright * detail * (0.58 + 0.42 * veilGuard);
-            vec3 fillCol = vec3(1.0, 1.0 + (uSkinFill.z - 1.0) * skB, 1.0 + (uSkinFill.w - 1.0) * skB);
-            vec3 sLin = lin * mEff + cEff * fillCol;
-            float sLum = dot(sLin, vec3(0.2126, 0.7152, 0.0722));
-            float satKeep = 1.0 + 0.04 * skB * bright * veilGuard;
-            sLin = max(vec3(0.0), mix(vec3(sLum), sLin, satKeep));
-            float sMax = max(sLin.r, max(sLin.g, sLin.b));
-            float lim = 8.0 * max(lMax, 0.004);
-            if (sMax > lim && sMax > 0.0) sLin *= lim / sMax;
-            float wSoftS = w * w * (3.0 - 2.0 * w);
-            outLin = mix(outLin, sLin, wFill * wSoftS);
-        }
-    }
+    outLin *= tint;
 
     // Positive-only Xenon specular sheen on facing skin crests and jewelry (zero negative halo).
     if (w > 0.10) {
@@ -973,42 +902,28 @@ vec3 relightAt(vec3 c, vec2 uv) {
             pow(max(max(s3.r, max(s3.g, s3.b)), 1e-5), 2.2)
         );
         float crest = max(0.0, lMax - lAvg);
-        float macroCrest = useSmoothBase ? max(0.0, lMax - lBase) : crest;
         float isMetal = smoothstep(0.08, 0.20, crest) * 0.85;
-        float skinCrest = sk * smoothstep(0.025, 0.10, macroCrest) * smoothstep(0.12, 0.28, lMax);
+        float sk = skinW(cClean);
+        float skinCrest = sk * smoothstep(0.035, 0.12, crest) * smoothstep(0.14, 0.30, lMax);
         float skinMask = max(skinCrest, isMetal);
         float normalGate = uHighResDepth != 0 ? (0.35 + 0.65 * normalSpec) : 1.0;
         if (skinMask > 0.02) {
-            float sheenBand = smoothstep(0.12, 0.30, lMax) * (1.0 - smoothstep(0.62, 0.88, lMax));
-            float sp = max(0.0, (0.085 * sheenBand * skinMask * normalGate + 0.045 * sk * normalSpec * sheenBand)
+            float sheenBand = smoothstep(0.14, 0.32, lMax) * (1.0 - smoothstep(0.64, 0.88, lMax));
+            float sp = max(0.0, (0.070 * sheenBand * skinMask * normalGate + 0.035 * sk * normalSpec * sheenBand)
                 * (0.45 + 0.55 * bell) * w * (0.35 + 0.65 * flashFrac));
             outLin += vec3(sp, sp, sp * 1.01);
         }
     }
 
     float topOut = max(outLin.r, max(outLin.g, outLin.b));
-    float knee = 0.84;
+    float knee = 0.86;
     if (w > 0.01 && topOut > knee) {
-        float head = 0.990 - knee;
+        float head = 0.992 - knee;
         float dd = topOut - knee;
         float rolled = knee + (dd * head) / (dd + head);
         outLin *= mix(topOut, rolled, w) / topOut;
     }
-    vec3 outSrgb = pow(max(outLin, vec3(1e-5)), vec3(1.0 / 2.2));
-    // Softly suppress unnatural blue-violet sky-bounce cast on relit skin (mirrors Scene.relightPixel).
-    if (w > 0.01 && outSrgb.r > 0.10) {
-        float gr = outSrgb.g / outSrgb.r;
-        float skinTintMask = smoothstep(0.02, 0.08, outSrgb.r - outSrgb.b)
-                           * smoothstep(0.56, 0.68, gr)
-                           * (1.0 - smoothstep(0.92, 0.99, gr));
-        float bCeil = outSrgb.g * 0.90;
-        float bEx = max(0.0, outSrgb.b - bCeil);
-        if (bEx > 0.0 && skinTintMask > 0.001) {
-            float bFixed = bCeil + bEx * 0.14;
-            outSrgb.b += (bFixed - outSrgb.b) * skinTintMask * w * 0.90;
-        }
-    }
-    return outSrgb;
+    return pow(max(outLin, vec3(1e-5)), vec3(1.0 / 2.2));
 }
 
 vec3 enhanceSkin(vec3 c, float personW) {
