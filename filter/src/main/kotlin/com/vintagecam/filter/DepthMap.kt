@@ -111,8 +111,10 @@ class DepthMap(val w: Int, val h: Int, val data: FloatArray) {
             val tmp = s; s = next; next = tmp
         }
         val out = FloatArray(w * h * 3)
-        val scaleX = w * 0.26f
-        val scaleY = h * 0.26f
+        // Gentle normal scaling keeps close-up portraits (where the head spans 50–70 % of the
+        // normalized depth range) luminous and wrap-lit instead of carving dark side contours.
+        val scaleX = w * 0.12f
+        val scaleY = h * 0.12f
         for (y in 0 until h) {
             val ym = max(0, y - 1) * w; val y0 = y * w; val yp = min(h - 1, y + 1) * w
             for (x in 0 until w) {
@@ -120,11 +122,11 @@ class DepthMap(val w: Int, val h: Int, val data: FloatArray) {
                 val dzx = s[y0 + xp] - s[y0 + xm]
                 val dzy = s[yp + x] - s[ym + x]
                 // Suppress gradients across steep foreground-to-sky occlusion cliffs so object
-                // silhouettes never get a dark rim; keep full 3D relief inside smooth surfaces.
+                // silhouettes never get a dark rim; keep smooth wrap relief inside faces/surfaces.
                 val edgeJump = max(kotlin.math.abs(dzx), kotlin.math.abs(dzy))
-                val cliffGate = 1f - smoothstep(0.045f, 0.12f, edgeJump)
-                val gx = (dzx * scaleX * cliffGate).coerceIn(-1.6f, 1.6f)
-                val gy = (dzy * scaleY * cliffGate).coerceIn(-1.6f, 1.6f)
+                val cliffGate = 1f - smoothstep(0.030f, 0.085f, edgeJump)
+                val gx = (dzx * scaleX * cliffGate).coerceIn(-0.72f, 0.72f)
+                val gy = (dzy * scaleY * cliffGate).coerceIn(-0.72f, 0.72f)
                 val nx = -gx
                 val ny = -gy
                 val nz = 1f

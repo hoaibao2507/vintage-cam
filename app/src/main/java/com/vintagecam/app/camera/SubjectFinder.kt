@@ -154,13 +154,14 @@ class SubjectFinder(context: Context? = null) {
     }
 
     /**
-     * Quick check (< 0.5 ms): returns true when MODNet has uncertain/dipped pixels in the mid-body
-     * (y in 45%..72%) — e.g. a shadow-fold dropout along a tank top or jacket edge.
+     * Quick check (< 0.5 ms): returns true when MODNet has uncertain/dipped pixels on the face,
+     * upper body, or mid-body (y in 10%..72%) — e.g. a shadowed cheek on a close-up portrait or a
+     * shadow-fold dropout along a tank top or jacket edge.
      */
     private fun hasMidBodyShadowDrop(m: SubjectMask): Boolean {
         val mw = m.w; val mh = m.h
         val d = m.data
-        val y0 = (mh * 0.45f).toInt()
+        val y0 = (mh * 0.10f).toInt()
         val y1 = (mh * 0.72f).toInt()
         var dipped = 0
         for (y in y0 until y1 step 2) {
@@ -336,10 +337,11 @@ class SubjectFinder(context: Context? = null) {
         }
 
         val realGaps = classified?.realGapPixels
-        // Pass 1b: mid-body shadow-fold dropout rescue (e.g. tank top side crease connected by a thin
-        // neck to the outer border at high resolution). Strictly requires eroded ML Kit core + high
-        // surrounding MODNet torso mass + non-sky/non-ocean color, excluding real background gaps.
-        val yMidStart = (mh * 0.45f).toInt()
+        // Pass 1b: upper/mid-body shadow dropout rescue (e.g. shadowed close-up portrait cheek or
+        // tank top side crease connected by a thin neck to the outer border). Strictly requires
+        // eroded ML Kit core + high surrounding MODNet mass + non-sky/non-ocean color, excluding
+        // real enclosed background gaps.
+        val yMidStart = (mh * 0.10f).toInt()
         val yMidEnd = (mh * 0.72f).toInt()
         val rMidMod = max(14, min(mw, mh) / 14)
         val modMidMean = boxMean(src, mw, mh, rMidMod)
@@ -353,7 +355,8 @@ class SubjectFinder(context: Context? = null) {
                 val mlc = smallMl[i]
                 val mlm = mlMean[i]
                 val mm = modMidMean[i]
-                if (mlc < 0.86f || mlm < 0.82f || mm < 0.50f) continue
+                val minModMass = if (y < mh * 0.45f) 0.62f else 0.50f
+                if (mlc < 0.86f || mlm < 0.82f || mm < minModMass) continue
                 val c = px[i]
                 val rr = (c shr 16) and 0xff
                 val gg = (c shr 8) and 0xff
@@ -361,7 +364,8 @@ class SubjectFinder(context: Context? = null) {
                 val luma = (rr * 3 + gg * 6 + bb) / 10
                 val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
                 val blueSat = (bb - rr).toFloat() / maxC
-                if (luma < 45 || (bb - rr > 28 && blueSat > 0.25f)) continue
+                val isWarmFaceShadow = rr >= bb - 6 && luma >= 18
+                if ((!isWarmFaceShadow && luma < 45) || (bb - rr > 28 && blueSat > 0.25f)) continue
                 val wFuse = ((mlc - 0.78f) / 0.14f).coerceIn(0f, 1f)
                 val target = a + (0.99f - a) * wFuse
                 if (target > a) {
@@ -652,7 +656,7 @@ class SubjectFinder(context: Context? = null) {
         private const val TIMEOUT_S = 12L
         private const val HOLE_ALPHA_THR = 0.72f
         private const val ENCLOSED_HOLE_MAX_FRAC = 0.0012f
-        private const val ENCLOSED_HOLE_MED_MAX_FRAC = 0.0045f
+        private const val ENCLOSED_HOLE_MED_MAX_FRAC = 0.025f
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {

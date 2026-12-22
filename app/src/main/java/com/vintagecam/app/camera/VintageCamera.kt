@@ -233,7 +233,8 @@ class VintageCamera(private val context: Context) {
             // buffer is an extra full-resolution stream running all the time, which lowered the
             // viewfinder's frame rate and warmed the phone, for a 0.1–0.3 s quicker capture.
             val c = ImageCapture.Builder()
-                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(CAPTURE_JPEG_QUALITY)
                 .setResolutionSelector(stillResolution(captureLongSide))
                 .setTargetRotation(targetRotation)
                 .build()
@@ -624,7 +625,9 @@ class VintageCamera(private val context: Context) {
                 try {
                     val small = frame.decodePreview(PREVIEW_DECODE_SIDE)
                     val ref = refHist
-                    if (!flashMayFire && ref != null && System.currentTimeMillis() - refTime < 1500) {
+                    // Skip ToneMatch for FLASH+ (relight > 0): keep MAXIMIZE_QUALITY's full dynamic
+                    // range from the ISP rather than compressing it to the lightweight preview frame.
+                    if (!flashMayFire && look.relightAmount <= 0f && ref != null && System.currentTimeMillis() - refTime < 1500) {
                         // The whole frame, before cropping: the preview reference is uncropped too.
                         tone = runCatching { ToneMatch.build(histogramOf(small), ref) }
                             .onFailure { Log.w(TAG, "tone match failed", it) }
@@ -766,6 +769,8 @@ class VintageCamera(private val context: Context) {
 
     private companion object {
         const val TAG = "VintageCamera"
+        /** ISP intermediate JPEG quality (100 = minimum compression before developing). */
+        const val CAPTURE_JPEG_QUALITY = 100
         /** The quick preview is decoded with a long side of at least this… */
         const val PREVIEW_DECODE_SIDE = 1024
         /** …and developed at most this big: sharp on a phone screen, ~10× less work than 12 MP. */

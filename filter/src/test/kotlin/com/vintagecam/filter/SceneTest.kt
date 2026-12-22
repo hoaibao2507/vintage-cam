@@ -688,6 +688,69 @@ class SceneTest {
         assertTrue("white shorts keep fold texture: lit=$litOut fold=$foldOut", litOut - foldOut >= 3)
     }
 
+    @Test
+    fun closeUpPortraitWithSteepDepthAndShadowedCheekStaysBrightWithoutBlackContours() {
+        val w = 240; val h = 300
+        val wall = rgb(0.28f, 0.30f, 0.34f)
+        val litCheek = rgb(0.58f, 0.44f, 0.36f)
+        val shadedCheek = rgb(0.24f, 0.19f, 0.17f) // cool-shaded contour on close-up face
+        val blackHair = rgb(0.05f, 0.04f, 0.04f)
+        val px = flat(w, h, wall)
+        val maskData = FloatArray(w * h)
+        val rawDepth = FloatArray(w * h) { 0.08f }
+        for (y in 30 until 270) for (x in 45 until 195) {
+            val i = y * w + x
+            maskData[i] = 1f
+            px[i] = when {
+                y < 75 -> blackHair
+                x < 120 -> litCheek
+                else -> shadedCheek
+            }
+            // Close-up head spans most of the normalized 0..1 depth range (nose tip -> recessed cheeks)
+            val dx = (x - 120) / 75f
+            rawDepth[i] = (0.95f - 0.55f * dx * dx).coerceIn(0.35f, 0.95f)
+        }
+        val mask = SubjectMask(w, h, maskData)
+        val depth = DepthMap(w, h, rawDepth)
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val sc = SceneAnalyzer.analyze(px, w, h, look, mask, depth = depth)
+        assertTrue("additive Xenon fill active: ${sc.skinFillC}", sc.skinFillC > 0.12f)
+
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = sc)
+        fun lumaAt(x: Int, y: Int): Float {
+            val c = out[y * w + x]
+            return (0.299f * ((c shr 16) and 0xff) + 0.587f * ((c shr 8) and 0xff) + 0.114f * (c and 0xff)) / 255f
+        }
+        val litL = lumaAt(95, 165)
+        val shadeL = lumaAt(145, 165)
+        val hairL = lumaAt(120, 50)
+        // Shaded cheek opens up brightly like direct white Xenon flash (no black contour!)
+        assertTrue("shaded cheek bright: $shadeL", shadeL > 0.52f)
+        // Lit-to-shadow ratio is compressed tightly compared to original (> 2.3x -> < 1.55x)
+        assertTrue("flat white-flash wrap: lit=$litL shade=$shadeL", litL / shadeL.coerceAtLeast(0.01f) < 1.55f)
+        // Lit cheek luminous without clipping flat
+        assertTrue("lit cheek luminous: $litL", litL in 0.68f..0.96f)
+        // Black hair stays deep silky black (not washed grey)
+        assertTrue("black hair stays dark: $hairL", hairL < 0.15f)
+    }
+
+    @Test
+    fun coolLitCloseUpPortraitTriggersBroadSkinFillFallback() {
+        val w = 200; val h = 240
+        // Slightly cool/desaturated portrait skin where strict Scene.skin() rejects most pixels
+        val coolSkin = rgb(0.42f, 0.37f, 0.37f)
+        val px = flat(w, h, rgb(0.20f, 0.22f, 0.26f))
+        for (y in 40 until 210) for (x in 50 until 150) px[y * w + x] = coolSkin
+        val mask = SubjectMask(40, 48, FloatArray(40 * 48) { i ->
+            val mx = i % 40; val my = i / 40
+            if (mx in 10..29 && my in 8..41) 1f else 0f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val sc = SceneAnalyzer.analyze(px, w, h, look, mask)
+        assertTrue("broad fallback enabled skinFillC: ${sc.skinFillC}", sc.skinFillC > 0.10f)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)

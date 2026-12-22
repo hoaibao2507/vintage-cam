@@ -250,7 +250,7 @@ object VintageEngine {
                     if (dz >= 0f) {
                         if (wRelight > 0.01f) {
                             val zRel = (dz - s.subjectZ).coerceIn(-0.24f, 0.24f)
-                            gain *= 1f + 0.08f * zRel * wRelight
+                            gain *= 1f + 0.05f * zRel * wRelight
                         }
                         if (wRelight < 0.99f && lumaIn < 0.58f) {
                             val nearDepth = Scene.smoothstep(s.subjectZ - 0.22f, s.subjectZ + 0.04f, dz)
@@ -300,15 +300,13 @@ object VintageEngine {
                             spec = max(0f, (0.085f * sheenBand * skinMask * normalGate + 0.045f * sk * normalSpec * sheenBand) * (0.45f + 0.55f * bell))
                         }
                     }
-                    // Skin fill-flash light reaching this pixel: nearer parts of the body (hand,
-                    // shoulder) catch more than farther ones (inverse-square falloff from the depth
-                    // map), surfaces turned away from the camera (arm edges, jaw line) less (Lambert
-                    // N·L from the depth normals), and the beam is a little hotter at its centre.
+                    // Gentle 3D distance & wrap-around Lambert falloff for skin fill-flash:
+                    // avoids carving dark shadows onto ears, temples, or cheeks in close-up portraits.
                     var fillScale = 1f
                     if (s.skinFillC > 0f) {
-                        val zf = if (dz >= 0f) 1f + 0.28f * ((dz - s.subjectZ).coerceIn(-0.24f, 0.24f) / 0.24f) else 1f
-                        val nf = if (ndotl >= 0f) 0.76f + 0.24f * ndotl.coerceIn(0f, 1f) else 1f
-                        fillScale = zf * nf * (0.90f + 0.10f * bell)
+                        val zf = if (dz >= 0f) 1f + 0.09f * ((dz - s.subjectZ).coerceIn(-0.24f, 0.24f) / 0.24f) else 1f
+                        val nf = if (ndotl >= 0f) 0.88f + 0.12f * ndotl.coerceIn(0f, 1f) else 1f
+                        fillScale = zf * nf * (0.93f + 0.07f * bell)
                     }
                     val liftsSkin = s.skinFillC > 0f && wRelight > 0.05f
                     if (denoise != null && (gain > 1.05f || liftsSkin || (s.relightFlashIrr > 0.001f && wRelight > 0.05f))) {

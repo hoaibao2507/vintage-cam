@@ -731,16 +731,26 @@ float skinBroad(vec3 c) {
     return warmOrNeutral * chromaOk * smoothstep(0.06, 0.18, c.r);
 }
 
-// Smooth cliff-gated surface normal from high-res monocular inverse depth (Depth Anything V2).
+// Smooth 5-tap filtered, cliff-gated surface normal from high-res monocular inverse depth.
+// Gentle slope scaling keeps close-up portraits (where the head spans 50-70% of depth range)
+// luminous and wrap-lit instead of carving dark contours across cheeks and nose sides.
 vec2 depthShading(vec2 uv) {
-    vec2 tx = 2.0 / max(uDepthSize, vec2(2.0));
-    float dzx = texture(uDepth, uv + vec2(tx.x, 0.0)).r - texture(uDepth, uv - vec2(tx.x, 0.0)).r;
-    float dzy = texture(uDepth, uv + vec2(0.0, tx.y)).r - texture(uDepth, uv - vec2(0.0, tx.y)).r;
+    vec2 tx = 3.0 / max(uDepthSize, vec2(3.0));
+    float dL = 0.5 * (texture(uDepth, uv - vec2(tx.x, 0.0)).r
+                    + 0.5 * (texture(uDepth, uv + vec2(-tx.x, tx.y)).r + texture(uDepth, uv + vec2(-tx.x, -tx.y)).r));
+    float dR = 0.5 * (texture(uDepth, uv + vec2(tx.x, 0.0)).r
+                    + 0.5 * (texture(uDepth, uv + vec2(tx.x, tx.y)).r + texture(uDepth, uv + vec2(tx.x, -tx.y)).r));
+    float dU = 0.5 * (texture(uDepth, uv - vec2(0.0, tx.y)).r
+                    + 0.5 * (texture(uDepth, uv + vec2(tx.x, -tx.y)).r + texture(uDepth, uv + vec2(-tx.x, -tx.y)).r));
+    float dD = 0.5 * (texture(uDepth, uv + vec2(0.0, tx.y)).r
+                    + 0.5 * (texture(uDepth, uv + vec2(tx.x, tx.y)).r + texture(uDepth, uv + vec2(-tx.x, tx.y)).r));
+    float dzx = dR - dL;
+    float dzy = dD - dU;
     float jump = max(abs(dzx), abs(dzy));
-    float cliffGate = 1.0 - smoothstep(0.045, 0.12, jump);
-    vec2 g = clamp(vec2(dzx, dzy) * uDepthSize * 0.13 * cliffGate, vec2(-1.6), vec2(1.6));
+    float cliffGate = 1.0 - smoothstep(0.030, 0.085, jump);
+    vec2 g = clamp(vec2(dzx, dzy) * (uDepthSize * 0.032) * cliffGate, vec2(-0.72), vec2(0.72));
     vec3 n = normalize(vec3(-g.x, -g.y, 1.0));
-    vec3 l = normalize(vec3((uSubject.x - uv.x) * 0.28, (uSubject.y - uv.y) * 0.28 - 0.18, 1.0));
+    vec3 l = normalize(vec3((uSubject.x - uv.x) * 0.22, (uSubject.y - uv.y) * 0.22 - 0.14, 1.0));
     float ndotl = max(0.0, dot(n, l));
     vec3 h = normalize(l + vec3(0.0, 0.0, 1.0));
     float d = max(0.0, dot(n, h));
@@ -798,7 +808,7 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float bgLocal = bg;
     if (dz >= 0.0) {
         if (w > 0.01) {
-            gain *= 1.0 + 0.08 * clamp(dz - uSubjectZ, -0.24, 0.24) * w;
+            gain *= 1.0 + 0.05 * clamp(dz - uSubjectZ, -0.24, 0.24) * w;
         }
         if (w < 0.99 && lumIn < 0.58) {
             float nearDepth = smoothstep(uSubjectZ - 0.22, uSubjectZ + 0.04, dz);
@@ -860,13 +870,14 @@ vec3 relightAt(vec3 c, vec2 uv) {
         ndotl = sh.x;
         if (uHighResDepth != 0) normalSpec = sh.y;
     }
-    float shade = ndotl >= 0.0 ? 1.0 + ((0.95 + 0.08 * ndotl) - 1.0) * w : 1.0;
+    float shade = ndotl >= 0.0 ? 1.0 + ((0.97 + 0.06 * ndotl) - 1.0) * w : 1.0;
 
     float sk = skinW(cClean);
     float skDark = max(sk, skinBroad(cClean));
-    float darkScale = (1.0 - 0.68 * uLightDir.w) * (1.0 - 0.72 * skDark);
-    float darkLo = 0.009 * darkScale;
-    float darkHi = 0.068 * darkScale;
+    float darkScale = (1.0 - 0.65 * uLightDir.w) * (1.0 - 0.80 * skDark);
+    float darkLo = 0.016 * darkScale;
+    float darkHi = 0.095 * darkScale;
+    float trueBlack = smoothstep(0.0025, 0.012, lMax);
     float lBase = lMax;
     float effInGain = gain;
     float flashFrac = 0.0;
@@ -889,7 +900,7 @@ vec3 relightAt(vec3 c, vec2 uv) {
             den += wb;
         }
         lBase = num / den;
-        float albedoLift = smoothstep(darkLo, darkHi, lBase);
+        float albedoLift = smoothstep(darkLo, darkHi, lBase) * trueBlack;
         float gPeak = max(1.0, flashIrr * (0.88 + 0.16 * bell) * dirMask);
         float hlExcess = max(0.0, lBase - 0.14);
         float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * (gPeak - 1.0)));
@@ -900,7 +911,7 @@ vec3 relightAt(vec3 c, vec2 uv) {
         effInGain = w >= 0.999 ? gSubj : (w <= 0.001 ? bgLocal : bgLocal * pow(gRim / max(bgLocal, 0.05), wSoft));
         flashFrac = clamp((gRim - 1.0) / (gRim + 0.55), 0.0, 1.0) * wSoft;
     } else if (gain > 1.0 && w > 0.0) {
-        float albedoLift = smoothstep(darkLo, darkHi, lMax);
+        float albedoLift = smoothstep(darkLo, darkHi, lMax) * trueBlack;
         float rawLift = (gain - 1.0) * albedoLift * dirMask;
         float hlExcess = max(0.0, lMax - 0.14);
         float hlTaper = 1.0 / (1.0 + 4.6 * hlExcess * (1.0 + 0.55 * rawLift));
@@ -911,29 +922,35 @@ vec3 relightAt(vec3 c, vec2 uv) {
     vec3 tint = mix(vec3(1.0), uRelightTint, flashFrac);
     vec3 outLin = lin * effInGain * tint;
 
-    // Additive skin & shaded-subject fill-flash (mirrors Scene.relightPixel): closes the harsh
-    // lit/shadow gap and hue shift under hats without mauve cheek blotches.
+    // Additive white-balanced Xenon skin fill-flash (mirrors Scene.relightPixel): keeps true-black
+    // hair/pupils/lashes rich while opening shaded facial contours into luminous bright flash skin.
     if (uSkinFill.y > 0.0 && w > 0.001) {
         float lRef = max(lBase, 0.0001);
         vec3 srgb0 = pow(max(lin, vec3(1e-5)), vec3(1.0 / 2.2));
         float skB = skinBroad(srgb0);
-        float darkGuard = smoothstep(0.016, 0.085, lRef) * (1.0 - 0.65 * skB)
-                        + smoothstep(0.002, 0.028, lRef) * (0.65 * skB);
+        float trueBlackF = smoothstep(0.0025, 0.013, lMax);
+        float darkGuard = trueBlackF * (
+            smoothstep(0.003, 0.024, lMax) * skB
+          + smoothstep(0.012, 0.058, lRef) * (1.0 - skB)
+        );
         float bright = 1.0 - smoothstep(0.32, 0.68, lRef);
+        float sat0 = max(0.0, srgb0.r - srgb0.b) / max(srgb0.r, 0.01);
+        float skStrict = skinW(srgb0);
+        float skChroma = max(skStrict, skB * smoothstep(0.14, 0.26, sat0));
         float notBlue = 1.0 - smoothstep(0.04, 0.14, srgb0.b - srgb0.r);
-        float wFill = (0.20 + 0.80 * skB) * notBlue * darkGuard * bright;
+        float wFill = skChroma * notBlue * darkGuard * bright;
         if (wFill > 0.001) {
             float mEff = 1.0 + (uSkinFill.x - 1.0) * bright;
-            float detail = useSmoothBase ? clamp(lMax / lRef, 0.78, 1.28) : 1.0;
-            float zf = dz >= 0.0 ? 1.0 + 0.28 * (clamp(dz - uSubjectZ, -0.24, 0.24) / 0.24) : 1.0;
-            float nf = ndotl >= 0.0 ? 0.76 + 0.24 * clamp(ndotl, 0.0, 1.0) : 1.0;
-            float fillScale = zf * nf * (0.90 + 0.10 * bell);
-            float veilGuard = smoothstep(0.014, 0.080, lRef);
-            float cEff = uSkinFill.y * fillScale * bright * detail * (0.28 + 0.72 * veilGuard);
+            float detail = useSmoothBase ? clamp(lMax / lRef, 0.86, 1.22) : 1.0;
+            float zf = dz >= 0.0 ? 1.0 + 0.09 * (clamp(dz - uSubjectZ, -0.24, 0.24) / 0.24) : 1.0;
+            float nf = ndotl >= 0.0 ? 0.88 + 0.12 * clamp(ndotl, 0.0, 1.0) : 1.0;
+            float fillScale = zf * nf * (0.93 + 0.07 * bell);
+            float veilGuard = smoothstep(0.006, 0.050, lRef);
+            float cEff = uSkinFill.y * fillScale * bright * detail * (0.58 + 0.42 * veilGuard);
             vec3 fillCol = vec3(1.0, 1.0 + (uSkinFill.z - 1.0) * skB, 1.0 + (uSkinFill.w - 1.0) * skB);
             vec3 sLin = lin * mEff + cEff * fillCol;
             float sLum = dot(sLin, vec3(0.2126, 0.7152, 0.0722));
-            float satKeep = 1.0 + 0.22 * skB * bright * veilGuard;
+            float satKeep = 1.0 + 0.04 * skB * bright * veilGuard;
             sLin = max(vec3(0.0), mix(vec3(sLum), sLin, satKeep));
             float sMax = max(sLin.r, max(sLin.g, sLin.b));
             float lim = 8.0 * max(lMax, 0.004);

@@ -149,15 +149,25 @@ object PhotoDeveloper {
         val seed = System.nanoTime().toInt()
         // Use Offscreen OpenGL ES 3.0 + PBO (with optional RGBA16F intermediate & glow/halation,
         // RGB-guided MODNet matte, and Depth Anything V2 686×518 depth/normal relighting) for large
-        // still & import renders; falls back cleanly to CPU VintageEngine when tone curves need
-        // pre-application or GL fails.
-        val canUseGpu = tone == null && w * h >= 400_000
+        // still & import renders — including camera captures with ToneMatch curves pre-applied.
+        val canUseGpu = w * h >= 400_000
+        var pxBuf: IntArray? = null
+        var toneApplied = false
         if (canUseGpu) {
             val mask = scene.mask
-            var guidedBytes: ByteArray? = null
-            if (mask != null && (scene.relight > 0f || scene.flash > 0f)) {
+            val needsMask = mask != null && (scene.relight > 0f || scene.flash > 0f)
+            if (tone != null || needsMask) {
                 val px = IntArray(w * h)
                 bitmap.getPixels(px, 0, w, 0, 0, w, h)
+                if (tone != null) {
+                    ToneMatch.apply(px, tone)
+                    toneApplied = true
+                }
+                pxBuf = px
+            }
+            var guidedBytes: ByteArray? = null
+            if (mask != null && needsMask) {
+                val px = pxBuf!!
                 val isHighResMatte = max(mask.w, mask.h) >= 480
                 guidedBytes = if (isHighResMatte) {
                     GuidedFilter.refineToBytes(
@@ -186,25 +196,29 @@ object PhotoDeveloper {
                     }
                 }
             }
-            val gpuOut = CaptureGlRenderer.process(
-                bitmap, look, scene, seed,
-                guidedMask = guidedBytes, guidedW = w, guidedH = h,
-            )
+            val gpuInput = if (toneApplied) Bitmap.createBitmap(pxBuf!!, w, h, Bitmap.Config.ARGB_8888) else bitmap
+            val gpuOut = try {
+                CaptureGlRenderer.process(
+                    gpuInput, look, scene, seed,
+                    guidedMask = guidedBytes, guidedW = w, guidedH = h,
+                )
+            } finally {
+                if (gpuInput !== bitmap) gpuInput.recycle()
+            }
             if (gpuOut != null) {
                 bitmap.recycle()
                 if (stamp == null) return gpuOut
-                val px = IntArray(w * h)
+                val px = pxBuf ?: IntArray(w * h)
                 gpuOut.getPixels(px, 0, w, 0, 0, w, h)
                 gpuOut.recycle()
                 DateStamp.draw(px, w, h, stamp.first, stamp.second)
                 return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
             }
         }
-        val px = IntArray(w * h)
-        bitmap.getPixels(px, 0, w, 0, 0, w, h)
+        val px = pxBuf ?: IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
         bitmap.recycle()
 
-        tone?.let { ToneMatch.apply(px, it) }
+        if (!toneApplied) tone?.let { ToneMatch.apply(px, it) }
 
         VintageEngine.process(px, w, h, look, seed = seed, parallel = true, scene = scene)
         stamp?.let { (text, color) -> DateStamp.draw(px, w, h, text, color) }
