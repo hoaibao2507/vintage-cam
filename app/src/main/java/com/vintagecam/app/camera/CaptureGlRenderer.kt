@@ -788,13 +788,27 @@ vec3 relightAt(vec3 c, vec2 uv) {
 
     float w;
     if (uHasMask != 0) {
-        float tight = smoothstep(0.14, 0.88, texture(uMask, uv).r);
-        if (uHighResMask != 0 || dz < 0.0) {
-            w = tight;
+        if (uHighResMask != 0) {
+            // uMask is already softly RGB-guided & depth-gated: keep its near-linear alpha
+            // without a 2nd smoothstep crush, and suppress any remaining distant sky/ocean pockets.
+            w = texture(uMask, uv).r;
+            if (dz >= 0.0 && uHighResDepth != 0) {
+                float farGap = 1.0 - smoothstep(max(0.0, uSubjectZ - 0.50), max(0.02, uSubjectZ - 0.30), dz);
+                float skyOrSea = max(
+                    smoothstep(0.50, 0.72, lumIn),
+                    smoothstep(0.02, 0.08, c.b - c.r)
+                );
+                w *= 1.0 - 0.94 * farGap * skyOrSea;
+            }
         } else {
-            float farBg = 1.0 - smoothstep(max(0.0, uSubjectZ - 0.48), max(0.02, uSubjectZ - 0.26), dz);
-            float brightHole = smoothstep(0.48, 0.72, lumIn) * farBg;
-            w = tight * (1.0 - 0.90 * brightHole) * (1.0 - 0.75 * farBg);
+            float tight = smoothstep(0.14, 0.88, texture(uMask, uv).r);
+            if (dz < 0.0) {
+                w = tight;
+            } else {
+                float farBg = 1.0 - smoothstep(max(0.0, uSubjectZ - 0.48), max(0.02, uSubjectZ - 0.26), dz);
+                float brightHole = smoothstep(0.48, 0.72, lumIn) * farBg;
+                w = tight * (1.0 - 0.90 * brightHole) * (1.0 - 0.75 * farBg);
+            }
         }
     } else {
         float gate = 1.0 - uRelightExtra.z * smoothstep(0.62, 0.86, lumIn);
@@ -881,7 +895,10 @@ vec3 relightAt(vec3 c, vec2 uv) {
     float km1 = kSubj - 1.0;
     vec3 fSubj = (kSubj * lin) / (1.0 + km1 * lin);
 
-    float wSoft = w * w * (3.0 - 2.0 * w);
+    // High-res guided masks keep a gentle near-linear feather (no triple S-curve cutout outline);
+    // low-res masks keep full cubic suppression to kill ocean-gap spill.
+    float wCubic = w * w * (3.0 - 2.0 * w);
+    float wSoft = uHighResMask != 0 ? mix(w, wCubic, 0.25) : wCubic;
     vec3 bgCol = lin * max(bgLocal, 0.05);
     vec3 outLin = mix(bgCol, fSubj, wSoft);
 

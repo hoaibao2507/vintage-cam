@@ -60,19 +60,38 @@ object VintageEngine {
         } else null
         val isHighResMatte = scene.mask != null && max(scene.mask.w, scene.mask.h) >= 480
         val guidedTight = if (scene.mask != null && (scene.relight > 0f || scene.flash > 0f)) {
+            val dMap = if (scene.relight > 0f) scene.depth else null
             if (isHighResMatte) {
-                // Slightly softer feathered RGB-guided snap around hair, hat brim, fingers, and
-                // arms so the subject integrates organically into the ambient background without a
-                // scissor-cut sticker outline.
                 GuidedFilter.refineToBytes(
                     px, w, h, parallel,
-                    radius = max(4, min(w, h) / 145),
-                    eps = 0.0018f,
-                    lo = 0.08f,
-                    hi = 0.92f,
-                ) { u, v -> scene.mask.sample(u, v) }
+                    radius = max(6, min(w, h) / 96),
+                    eps = 0.0035f,
+                    lo = 0.02f,
+                    hi = 0.98f,
+                ) { u, v ->
+                    val base = scene.mask.sample(u, v)
+                    if (dMap != null && base > 0.02f && max(dMap.w, dMap.h) >= 400) {
+                        val dz = dMap.sample(u, v)
+                        val farGap = 1f - Scene.smoothstep(
+                            max(0f, scene.subjectZ - 0.50f),
+                            max(0.02f, scene.subjectZ - 0.30f),
+                            dz,
+                        )
+                        val ix = (u * w).toInt().coerceIn(0, w - 1)
+                        val iy = (v * h).toInt().coerceIn(0, h - 1)
+                        val c = px[iy * w + ix]
+                        val r = ((c shr 16) and 0xff) * INV255
+                        val g = ((c shr 8) and 0xff) * INV255
+                        val b = (c and 0xff) * INV255
+                        val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                        val skyOrSea = max(
+                            Scene.smoothstep(0.50f, 0.72f, lum),
+                            Scene.smoothstep(0.02f, 0.08f, b - r),
+                        )
+                        base * (1f - 0.94f * farGap * skyOrSea)
+                    } else base
+                }
             } else {
-                val dMap = if (scene.relight > 0f) scene.depth else null
                 GuidedFilter.refineToBytes(px, w, h, parallel) { u, v ->
                     val base = scene.mask.sample(u, v)
                     if (dMap != null && base > 0.03f) {
@@ -318,7 +337,7 @@ object VintageEngine {
                             tintR = s.tintR, tintG = s.tintG, tintB = s.tintB, nightAmt = s.nightAmt,
                             flashIrr = s.relightFlashIrr, ambKeep = s.relightAmbKeep, bell = bell, bgGain = bgLocal,
                             fillM = s.skinFillM, fillC = s.skinFillC, fillG = s.skinChromaG, fillB = s.skinChromaB,
-                            fillScale = fillScale,
+                            fillScale = fillScale, softEdge = isHighRes,
                         )
                     } else {
                         Scene.relightPixel(
@@ -328,7 +347,7 @@ object VintageEngine {
                             tintR = s.tintR, tintG = s.tintG, tintB = s.tintB, nightAmt = s.nightAmt,
                             flashIrr = s.relightFlashIrr, ambKeep = s.relightAmbKeep, bell = bell, bgGain = bgLocal,
                             fillM = s.skinFillM, fillC = s.skinFillC, fillG = s.skinChromaG, fillB = s.skinChromaB,
-                            fillScale = fillScale,
+                            fillScale = fillScale, softEdge = isHighRes,
                         )
                     }
                     ri = tmp[0]; gi = tmp[1]; bi = tmp[2]

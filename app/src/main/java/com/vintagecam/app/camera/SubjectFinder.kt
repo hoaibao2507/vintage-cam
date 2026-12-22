@@ -293,6 +293,7 @@ class SubjectFinder(context: Context? = null) {
                 var sumMl = 0f
                 var minMl = 1f
                 var skyOcean = 0
+                var sumLuma = 0L
                 for (idx in comp) {
                     val mlc = smallMl[idx]
                     sumMl += mlc
@@ -301,15 +302,18 @@ class SubjectFinder(context: Context? = null) {
                     val rr = (c shr 16) and 0xff
                     val bb = c and 0xff
                     val gg = (c shr 8) and 0xff
+                    sumLuma += (rr * 3 + gg * 6 + bb) / 10
                     val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
                     val blueSat = (bb - rr).toFloat() / maxC
-                    if (bb - rr > 28 && blueSat > 0.25f) skyOcean++
+                    if (bb - rr > 18 && blueSat > 0.18f) skyOcean++
                 }
                 val meanMl = sumMl / comp.size
-                val reqMean = if (isMed) 0.90f else 0.85f
-                val reqMin = if (isMed) 0.72f else 0.65f
-                val maxSky = if (isMed) comp.size / 6 else comp.size / 4
-                if (meanMl >= reqMean && minMl >= reqMin && skyOcean < maxSky) {
+                val meanLuma = sumLuma / comp.size
+                val reqMean = if (isMed) 0.92f else 0.85f
+                val reqMin = if (isMed) 0.78f else 0.65f
+                val maxSky = if (isMed) comp.size / 8 else comp.size / 5
+                // Never fill bright backlit sky/horizon gaps enclosed between arm and torso.
+                if (meanMl >= reqMean && minMl >= reqMin && skyOcean < maxSky && meanLuma < 175) {
                     // Fill the entire verified hole component and its 2-px soft border smoothly.
                     for (idx in comp) {
                         val x = idx % mw; val y = idx / mw
@@ -365,7 +369,8 @@ class SubjectFinder(context: Context? = null) {
                 val maxC = max(rr, max(gg, bb)).coerceAtLeast(1)
                 val blueSat = (bb - rr).toFloat() / maxC
                 val isWarmFaceShadow = rr >= bb - 6 && luma >= 18
-                if ((!isWarmFaceShadow && luma < 45) || (bb - rr > 28 && blueSat > 0.25f)) continue
+                // Never rescue bright backlit sky/horizon or blue sea gaps next to arms/hats.
+                if (luma > 180 || (!isWarmFaceShadow && luma < 45) || (bb - rr > 18 && blueSat > 0.18f)) continue
                 val wFuse = ((mlc - 0.78f) / 0.14f).coerceIn(0f, 1f)
                 val target = a + (0.99f - a) * wFuse
                 if (target > a) {
@@ -656,7 +661,7 @@ class SubjectFinder(context: Context? = null) {
         private const val TIMEOUT_S = 12L
         private const val HOLE_ALPHA_THR = 0.72f
         private const val ENCLOSED_HOLE_MAX_FRAC = 0.0012f
-        private const val ENCLOSED_HOLE_MED_MAX_FRAC = 0.025f
+        private const val ENCLOSED_HOLE_MED_MAX_FRAC = 0.0045f
 
         /** Rotates a mask from a clockwise-rotated image ([degrees] = 90/180/270) back to upright. */
         internal fun unrotateMask(rot: SubjectMask, degrees: Int): SubjectMask {

@@ -354,6 +354,7 @@ class Scene(
             fillG: Float = 0.80f,
             fillB: Float = 0.65f,
             fillScale: Float = 1f,
+            softEdge: Boolean = false,
         ) {
             val vSub = veil * tight
             val lr = max(lr0 - vSub, 0f)
@@ -375,7 +376,10 @@ class Scene(
             val fg = (kSubj * lg) / (1f + km1 * lg)
             val fb = (kSubj * lb) / (1f + km1 * lb)
 
-            val wSoft = tight * tight * (3f - 2f * tight)
+            // High-res guided masks keep a gentle near-linear feather (no triple S-curve sticker
+            // outline); low-res masks keep full cubic suppression to kill ocean-gap spill.
+            val cubic = tight * tight * (3f - 2f * tight)
+            val wSoft = if (softEdge) tight + (cubic - tight) * 0.25f else cubic
             val bg = bgGain.coerceAtLeast(0.05f)
             var rOut = lr * bg + (fr - lr * bg) * wSoft
             var gOut = lg * bg + (fg - lg * bg) * wSoft

@@ -755,6 +755,42 @@ class SceneTest {
         }
     }
 
+    @Test
+    fun highResMatteAndDepthSuppressEnclosedBrightSkyGap() {
+        // Reproduces the glowing bright sky pocket behind the raised arm holding the hat in beach shots
+        val w = 240; val h = 240
+        val sky = rgb(0.76f, 0.80f, 0.84f)
+        val arm = rgb(0.38f, 0.28f, 0.22f)
+        val px = flat(w, h, sky)
+        for (y in 40 until 210) for (x in 50 until 190) {
+            // Left arm (50..85), torso (125..190), enclosed sky pocket (86..124)
+            if (x <= 85 || x >= 125) px[y * w + x] = arm
+        }
+        // High-res mask (>= 480) accidentally fills the enclosed sky gap with 1.0
+        val mask = SubjectMask(480, 480, FloatArray(480 * 480) { i ->
+            val mx = i % 480; val my = i / 480
+            if (mx in 100..380 && my in 80..420) 1f else 0f
+        })
+        // High-res Depth Anything V2 (>= 400) correctly sees the sky pocket is far behind (0.10 vs 0.85)
+        val depth = DepthMap(400, 400, FloatArray(400 * 400) { i ->
+            val dx = i % 400; val dy = i / 400
+            val u = dx / 400f; val v = dy / 400f
+            val onArm = u in 0.20f..0.355f && v in 0.16f..0.88f
+            val onTorso = u in 0.52f..0.79f && v in 0.16f..0.88f
+            if (onArm || onTorso) 0.85f else 0.10f
+        })
+        val look = Look(Presets.FLASH_PLUS, grain = false, vignette = false, glow = false)
+        val sc = SceneAnalyzer.analyze(px, w, h, look, mask, depth = depth)
+        val out = px.copyOf()
+        VintageEngine.process(out, w, h, look, seed = 1, parallel = false, scene = sc)
+        fun g(x: Int, y: Int) = (out[y * w + x] shr 8) and 0xff
+        val farSky = g(15, 120)
+        val gapSky = g(105, 120)
+        val armG = g(68, 120)
+        assertTrue("arm lifted brightly: $armG", armG > ((arm shr 8) and 0xff) + 25)
+        assertTrue("enclosed sky gap stays close to far sky: gap=$gapSky far=$farSky", kotlin.math.abs(gapSky - farSky) <= 18)
+    }
+
     private fun flat(w: Int, h: Int, c: Int) = IntArray(w * h) { c }
 
     private fun rgb(r: Float, g: Float, b: Float) = VintageEngine.pack(r, g, b)

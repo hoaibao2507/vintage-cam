@@ -169,16 +169,40 @@ object PhotoDeveloper {
             if (mask != null && needsMask) {
                 val px = pxBuf!!
                 val isHighResMatte = max(mask.w, mask.h) >= 480
+                val dMap = if (scene.relight > 0f) scene.depth else null
                 guidedBytes = if (isHighResMatte) {
+                    // Near-linear gentle RGB-guided feather (avoids razor-sharp sticker outlines)
+                    // while suppressing distant bright sky / blue sea pockets caught inside arm gaps.
                     GuidedFilter.refineToBytes(
                         px, w, h, parallel = true,
-                        radius = max(4, min(w, h) / 145),
-                        eps = 0.0018f,
-                        lo = 0.08f,
-                        hi = 0.92f,
-                    ) { u, v -> mask.sample(u, v) }
+                        radius = max(6, min(w, h) / 96),
+                        eps = 0.0035f,
+                        lo = 0.02f,
+                        hi = 0.98f,
+                    ) { u, v ->
+                        val base = mask.sample(u, v)
+                        if (dMap != null && base > 0.02f && max(dMap.w, dMap.h) >= 400) {
+                            val dz = dMap.sample(u, v)
+                            val farGap = 1f - Scene.smoothstep(
+                                max(0f, scene.subjectZ - 0.50f),
+                                max(0.02f, scene.subjectZ - 0.30f),
+                                dz,
+                            )
+                            val ix = (u * w).toInt().coerceIn(0, w - 1)
+                            val iy = (v * h).toInt().coerceIn(0, h - 1)
+                            val c = px[iy * w + ix]
+                            val r = ((c shr 16) and 0xff) / 255f
+                            val g = ((c shr 8) and 0xff) / 255f
+                            val b = (c and 0xff) / 255f
+                            val lum = 0.299f * r + 0.587f * g + 0.114f * b
+                            val skyOrSea = max(
+                                Scene.smoothstep(0.50f, 0.72f, lum),
+                                Scene.smoothstep(0.02f, 0.08f, b - r),
+                            )
+                            base * (1f - 0.94f * farGap * skyOrSea)
+                        } else base
+                    }
                 } else {
-                    val dMap = if (scene.relight > 0f) scene.depth else null
                     GuidedFilter.refineToBytes(px, w, h, parallel = true) { u, v ->
                         val base = mask.sample(u, v)
                         if (dMap != null && base > 0.03f) {
